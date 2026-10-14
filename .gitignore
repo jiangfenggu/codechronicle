@@ -1,0 +1,45 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local configuration, credentials and environment
+config.json
+project.config.json
+*.local.json
+.env
+.env.*
+.npmrc
+.pypirc
+.netrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+.local/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Generated knowledge, reports, review workspaces and backups
+kb/
+reports/
+logs/
+audit/
+alerts/
+backups/
+conflicts/
+locks/
+reviews/
+knowledge-output/
+*.log
+
+# Internal handover/design material and machine-specific development scripts
+docs/
+tools/
+交接说明.md
+产出样例/
+_fixture/

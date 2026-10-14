@@ -1,0 +1,64 @@
+{
+  "_description": "Optional legacy multi-repository workflow. Paths are relative to this configuration file. All write operations are disabled.",
+  "repoRoot": "../repositories",
+  "gitExe": "git",
+  "gitTimeoutMs": 300000,
+  "piExe": "pi",
+  "aiTimeoutMs": 180000,
+  "model": {
+    "provider": "YOUR_PROVIDER",
+    "id": "YOUR_MODEL"
+  },
+  "switches": {
+    "master": false,
+    "pull": {
+      "enabled": false,
+      "requireBackup": true
+    },
+    "resolve": {
+      "enabled": false,
+      "rerere": false,
+      "union": true,
+      "pureAdd": true,
+      "ai": false,
+      "apply": {
+        "enabled": false,
+        "deterministic": false,
+        "ai": false,
+        "minConfidence": "high",
+        "writeSuggested": false
+      }
+    },
+    "push": false,
+    "kb": false
+  },
+  "verify": {
+    "enabled": false,
+    "timeoutMs": 120000,
+    "blockOnInconclusive": true,
+    "commands": {}
+  },
+  "repos": {
+    "include": [],
+    "exclude": []
+  },
+  "paths": {
+    "reports": "../gitpull-output/reports",
+    "logs": "../gitpull-output/logs",
+    "audit": "../gitpull-output/audit",
+    "alerts": "../gitpull-output/alerts",
+    "backups": "../gitpull-output/backups",
+    "conflicts": "../gitpull-output/conflicts",
+    "locks": "../gitpull-output/locks"
+  },
+  "notify": {
+    "fileChannel": {
+      "enabled": true
+    },
+    "webhook": {
+      "enabled": false,
+      "url": "",
+      "onlyOnProblem": true
+    }
+  }
+}

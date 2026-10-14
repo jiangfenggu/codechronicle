@@ -1,0 +1,15 @@
+{
+  "root": "../my-project",
+  "output": "../my-project-knowledge",
+  "gitExe": "git",
+  "maxFiles": 10000,
+  "maxFileBytes": 256000,
+  "maxIndexBytes": 32000000,
+  "historyBatch": 100,
+  "maxHistory": 10000,
+  "maxDiffChars": 12000,
+  "contextChars": 100000,
+  "maxReadFiles": 20,
+  "exclude": [],
+  "validation": {}
+}
