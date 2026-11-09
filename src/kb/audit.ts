@@ -19,7 +19,7 @@
  */
 
 import * as fs from "node:fs";
-import { run } from "../exec";
+import { runLegacyModel, type AiConfig } from "../ai/client";
 import type { Logger } from "../logger";
 import type { SwitchGuard } from "../switches";
 import type { Git } from "../git";
@@ -27,6 +27,7 @@ import type { Git } from "../git";
 export interface AuditOptions {
   guard: SwitchGuard;
   piExe: string;
+  ai?: AiConfig;
   timeoutMs: number;
   model: { provider: string; id: string; thinking?: string };
   repoRoot: string;
@@ -286,13 +287,9 @@ export async function auditCommit(
       opts.promptTemplate,
     );
 
-    const modelArg = `${opts.model.provider}/${opts.model.id}`;
     logger.info(`[audit] ${repoName}/${sha.slice(0, 8)}：prompt ${prompt.length} 字符`);
 
-    const r = await run(opts.piExe, ["-p", "--no-tools", "--no-session", "--model", modelArg], {
-      timeoutMs: opts.timeoutMs,
-      stdin: prompt,
-    });
+    const r = await runLegacyModel(opts, prompt);
     const durationMs = Date.now() - started;
 
     if (r.timedOut) {

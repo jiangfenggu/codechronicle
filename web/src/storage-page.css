@@ -1,0 +1,24 @@
+/* 沿用工作台配色和表格布局，时间线只表达真实审核/执行先后，不作为装饰编号。 */
+.storage-facts { display:flex; flex-wrap:wrap; gap:32px; padding:16px 0; border-bottom:1px solid var(--line); }
+.storage-facts>div { display:flex; flex-direction:column; gap:6px; min-width:120px; }
+.storage-facts span { font-size:12px; color:var(--muted); }
+.storage-facts strong { font-size:28px; font-variant-numeric:tabular-nums; }
+.storage-facts .storage-unmeasured { font-size:22px; color:var(--muted); }
+.storage-filters { flex-wrap:wrap; gap:16px; }
+.storage-filters label { display:flex; flex-direction:column; gap:6px; color:var(--muted); font-size:12px; }
+.storage-filters select { min-width:180px; }
+.storage-layout>* { min-width:0; }
+.storage-detail { overflow-wrap:anywhere; }
+.storage-detail h2:focus { outline-offset:5px; }
+.storage-bindings { margin:20px 0; font-size:12px; }
+.storage-bindings dt { color:var(--muted); margin-top:12px; }
+.storage-bindings dd { margin:4px 0; font-family:Consolas,monospace; overflow-wrap:anywhere; }
+.storage-timeline { list-style:none; padding:0 0 0 12px; margin:14px 0 24px; border-left:2px solid var(--line); }
+.storage-timeline li { display:flex; flex-direction:column; gap:4px; margin:0 0 18px; }
+.storage-timeline span,.storage-timeline code { color:var(--muted); font-size:11px; }
+.storage-timeline code { overflow-wrap:anywhere; }
+.storage-targets { list-style:none; padding:0; }
+.storage-targets li { display:flex; flex-direction:column; gap:6px; padding:12px 0; border-top:1px solid var(--line); }
+.storage-targets code { overflow-wrap:anywhere; font-size:11px; }
+.storage-targets span { color:var(--muted); font-size:12px; }
+@media(max-width:760px) { .storage-facts { gap:18px; } .storage-facts>div { min-width:90px; } .storage-filters label { flex:1; min-width:0; } .storage-filters select { min-width:0; width:100%; } }

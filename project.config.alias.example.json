@@ -1,0 +1,11 @@
+{
+  "root": "../my-project",
+  "output": "../my-project-knowledge",
+  "memoryEvolution": {
+    "enabled": false,
+    "aliasRanking": false,
+    "semantic": { "enabled": false },
+    "allowGeneration": false,
+    "onIndexedCommit": false
+  }
+}

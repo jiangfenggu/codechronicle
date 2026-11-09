@@ -1,0 +1,53 @@
+{
+  "root": "../my-project",
+  "output": "../my-project-knowledge",
+  "defaultProfile": "local",
+  "models": {
+    "local": {
+      "type": "ollama",
+      "baseUrl": "http://localhost:11434",
+      "model": "YOUR_LOCAL_MODEL",
+      "timeoutMs": 180000,
+      "maxTokens": 4096
+    },
+    "remote": {
+      "type": "chat-completions",
+      "baseUrl": "https://api.example.invalid/v1",
+      "model": "YOUR_REMOTE_MODEL",
+      "apiKeyEnv": "CODECHRONICLE_API_KEY",
+      "timeoutMs": 180000
+    }
+  },
+  "modelRouting": { "default": "local", "audit": "local", "develop": "local" },
+  "profiles": {
+    "local": {},
+    "server": {
+      "root": "/srv/codechronicle/sources",
+      "output": "/var/lib/codechronicle/knowledge",
+      "server": {
+        "host": "127.0.0.1",
+        "port": 8787,
+        "tokenEnv": "CODECHRONICLE_SERVICE_TOKEN",
+        "allowedActions": ["index", "ask", "explain", "audit", "knowledge-list"],
+        "maxQueue": 16,
+        "maxJobs": 1000,
+        "shutdownGraceMs": 30000
+      },
+      "deployment": {
+        "nodePath": "/usr/bin/node",
+        "cliPath": "/opt/codechronicle/dist/project/cli.js",
+        "configPath": "/etc/codechronicle/project.local.json",
+        "workingDirectory": "/opt/codechronicle",
+        "user": "knowledge",
+        "environmentFile": "/etc/codechronicle/runtime.env",
+        "enableApi": true,
+        "enableSync": false,
+        "calendar": "*-*-* 09:00:00 UTC",
+        "timeoutSeconds": 7200
+      }
+    }
+  },
+  "schedule": { "at": "09:00", "taskName": "CodeChronicleSync", "timeoutSeconds": 7200 },
+  "exclude": [],
+  "validation": {}
+}

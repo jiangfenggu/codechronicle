@@ -1,0 +1,27 @@
+{
+  "root": "../my-project",
+  "output": "../my-project-knowledge",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8787,
+    "tokenEnv": "PROJECT_SERVICE_TOKEN",
+    "allowedActions": [
+      "index",
+      "ask",
+      "knowledge-list"
+    ]
+  },
+  "web": {
+    "enabled": false,
+    "allowReview": false,
+    "allowApply": false,
+    "sessionIdleMs": 1800000,
+    "sessionMaxMs": 28800000,
+    "maxSessions": 8,
+    "maxQueryBytes": 2000000,
+    "maxGraphNodes": 200,
+    "maxGraphEdges": 500,
+    "maxReadBytes": 256000000,
+    "allowTasks": false
+  }
+}

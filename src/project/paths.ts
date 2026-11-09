@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { acquireLock } from "./lock";
+import { assertWritableStorage } from "./storage-compatibility";
 
 export const hash = (text: string | Buffer): string => createHash("sha256").update(text).digest("hex");
 
@@ -65,16 +67,17 @@ export function atomicWrite(file: string, text: string): void {
 
 /** Never steal a lock based on age; a large index/model call may still be alive. */
 export async function withProjectLock<T>(output: string, action: () => Promise<T>): Promise<T> {
+  // 先读兼容标记再创建目录或锁。锁只解决并发，不授予旧程序写入新格式的权限。
+  assertWritableStorage(output);
   fs.mkdirSync(output, { recursive: true });
   const file = path.join(output, ".project.lock");
-  let fd: number;
-  try { fd = fs.openSync(file, "wx"); }
+  let release: () => void;
+  try { release = acquireLock(file); }
   catch { throw new Error(`项目正被其他任务使用；若进程已退出，请检查并删除 ${file}`); }
   try {
-    fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, started: new Date().toISOString() }));
+    assertWritableStorage(output);
     return await action();
   } finally {
-    fs.closeSync(fd);
-    fs.unlinkSync(file);
+    release();
   }
 }

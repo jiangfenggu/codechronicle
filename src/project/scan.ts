@@ -3,20 +3,11 @@ import * as path from "node:path";
 import { Git } from "../git";
 import { hash, relativePath, safeJoin } from "./paths";
 import type { ProjectConfig, ProjectIndex, Repository, SourceFile } from "./types";
+import { identifyFileLanguage, LANGUAGE_REGISTRY_VERSION } from "../languages/registry";
 
 const SKIP_DIRS = new Set([".git", ".hg", ".svn", "node_modules", "vendor", "target", "dist", "build",
-  ".next", ".nuxt", ".venv", "venv", "__pycache__", ".idea", ".vscode", "coverage", ".cache"]);
-const LANGUAGES: Record<string, string> = {
-  ts: "TypeScript", tsx: "TSX", js: "JavaScript", jsx: "JSX", mjs: "JavaScript", cjs: "JavaScript",
-  py: "Python", java: "Java", kt: "Kotlin", kts: "Kotlin", go: "Go", rs: "Rust", rb: "Ruby",
-  php: "PHP", c: "C", h: "C/C++", cc: "C++", cpp: "C++", hpp: "C++", cs: "C#", fs: "F#",
-  swift: "Swift", m: "Objective-C", mm: "Objective-C++", scala: "Scala", dart: "Dart", lua: "Lua",
-  ex: "Elixir", exs: "Elixir", erl: "Erlang", hs: "Haskell", clj: "Clojure", r: "R", jl: "Julia",
-  vue: "Vue", svelte: "Svelte", html: "HTML", css: "CSS", scss: "SCSS", sql: "SQL", proto: "Protobuf",
-  graphql: "GraphQL", sh: "Shell", bash: "Shell", ps1: "PowerShell", bat: "Batch", cmd: "Batch",
-  xml: "XML", json: "JSON", yml: "YAML", yaml: "YAML", toml: "TOML", ini: "INI",
-  md: "Markdown", rst: "reStructuredText", txt: "Text", properties: "Properties", tf: "Terraform",
-};
+  ".next", ".nuxt", ".venv", "venv", "__pycache__", ".idea", ".vscode", "coverage", ".cache",
+  ".local", ".codex", ".agents", ".ssh", ".aws"]);
 const BUILD = /(^|\/)(package\.json|pom\.xml|build\.gradle(?:\.kts)?|Cargo\.toml|go\.mod|pyproject\.toml|requirements[^/]*\.txt|Gemfile|composer\.json|Makefile|CMakeLists\.txt|Dockerfile|[^/]+\.(csproj|sln))$/i;
 
 export function excluded(rel: string, prefixes: string[] = []): boolean {
@@ -25,7 +16,7 @@ export function excluded(rel: string, prefixes: string[] = []): boolean {
   return parts.some((p) => SKIP_DIRS.has(p.toLowerCase())) ||
     /^\.env(?:\.|$)/i.test(base) || /(?:^|[-_.])(credentials?|secrets?)(?:[-_.]|$)/i.test(base) ||
     /\.(pem|key|p12|pfx|jks|keystore)$/i.test(base) || /^id_(rsa|ed25519|ecdsa)$/i.test(base) ||
-    /^(\.npmrc|\.pypirc|\.netrc)$/i.test(base) ||
+    /^(\.npmrc|\.pypirc|\.netrc|project\.config\.json)$/i.test(base) || /\.local\./i.test(base) ||
     prefixes.some((p) => rel === p || rel.startsWith(p.replace(/\/$/, "") + "/"));
 }
 
@@ -83,7 +74,7 @@ export async function discoverProject(root: string, git: Git): Promise<Repositor
   return repos;
 }
 
-function walk(root: string, maxEntries: number): string[] {
+function walk(root: string, maxEntries: number, prefixes: string[], repoId: string): string[] {
   const files: string[] = [];
   const pending = [""];
   let visited = 0;
@@ -92,7 +83,7 @@ function walk(root: string, maxEntries: number): string[] {
     for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
       if (++visited > maxEntries) throw new Error(`目录扫描超过 ${maxEntries} 项，请缩小 root 或使用 Git 忽略规则`);
       const rel = dir ? `${dir}/${e.name}` : e.name;
-      if (excluded(rel)) continue;
+      if (excluded(rel, prefixes) || excluded(`${repoId}/${rel}`, prefixes)) continue;
       if (e.isDirectory()) pending.push(rel);
       else files.push(rel); // Symlinks are reported by safeJoin, never followed.
     }
@@ -100,11 +91,21 @@ function walk(root: string, maxEntries: number): string[] {
   return files;
 }
 
-export async function listSourcePaths(repo: Repository, git: Git, maxEntries = 1000000): Promise<string[]> {
+export async function listSourcePaths(repo: Repository, git: Git, maxEntries = 1000000, prefixes: string[] = []): Promise<string[]> {
   const listed = repo.git
     ? (await git.raw(repo.root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).split("\0").filter(Boolean)
-    : walk(repo.root, maxEntries);
+    : walk(repo.root, maxEntries, prefixes, repo.id);
   return [...new Set(listed)].sort();
+}
+
+export function sourcePolicy(cfg: ProjectConfig): string {
+  return hash(JSON.stringify({ root: cfg.root, exclude: cfg.exclude, maxFiles: cfg.maxFiles,
+    maxFileBytes: cfg.maxFileBytes, maxIndexBytes: cfg.maxIndexBytes, languageRegistry: LANGUAGE_REGISTRY_VERSION }));
+}
+
+export async function sourceInventory(repo: Repository, git: Git, cfg: ProjectConfig): Promise<string[]> {
+  return (await listSourcePaths(repo, git, cfg.maxFiles * 20, cfg.exclude))
+    .filter((rel) => !excluded(rel, cfg.exclude) && !excluded(`${repo.id}/${rel}`, cfg.exclude));
 }
 
 export async function scanProject(cfg: ProjectConfig, git: Git, previous?: ProjectIndex): Promise<ProjectIndex> {
@@ -114,8 +115,11 @@ export async function scanProject(cfg: ProjectConfig, git: Git, previous?: Proje
   const omissions: ProjectIndex["omissions"] = [];
   let bytes = 0;
   let reusedFiles = 0;
+  const inventory: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
   for (const repo of repositories) {
-    for (const rel of await listSourcePaths(repo, git, cfg.maxFiles * 20)) {
+    const listed = await listSourcePaths(repo, git, cfg.maxFiles * 20, cfg.exclude);
+    inventory[repo.id] = listed.filter((rel) => !excluded(rel, cfg.exclude) && !excluded(`${repo.id}/${rel}`, cfg.exclude));
+    for (const rel of listed) {
       const id = `${repo.id}/${rel}`;
       if (excluded(rel, cfg.exclude) || excluded(id, cfg.exclude)) {
         omissions.push({ path: id, reason: "excluded" });
@@ -138,14 +142,15 @@ export async function scanProject(cfg: ProjectConfig, git: Git, previous?: Proje
         catch { omissions.push({ path: id, reason: "not-utf8" }); continue; }
         const contentHash = hash(data);
         const cached = old.get(id);
-        if (cached?.hash === contentHash) { files.push(cached); reusedFiles++; }
+        if (cached?.hash === contentHash && cached.text === text) { files.push({ ...cached, language: identifyFileLanguage(rel).name, mode: stat.mode & 0o777 }); reusedFiles++; }
         else files.push({ id, repo: repo.id, path: rel, hash: contentHash, bytes: data.length,
-          language: LANGUAGES[path.extname(rel).slice(1).toLowerCase()] ?? "Text/unknown",
+          mode: stat.mode & 0o777,
+          language: identifyFileLanguage(rel).name,
           kind: fileKind(rel), text, truncated: false, ...sourceHints(text) });
         bytes += data.length;
       } catch (e) { omissions.push({ path: id, reason: (e as Error).message }); }
     }
   }
   return { version: 1, root: cfg.root, generatedAt: new Date().toISOString(), repositories, files,
-    history: {}, omissions, reusedFiles };
+    history: {}, omissions, reusedFiles, inventory, sourcePolicy: sourcePolicy(cfg) };
 }

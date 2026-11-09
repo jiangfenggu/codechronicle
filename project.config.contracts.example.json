@@ -1,0 +1,25 @@
+{
+  "root": "../my-project",
+  "output": "../my-project-knowledge",
+  "contracts": {
+    "enabled": false,
+    "services": [
+      { "id": "inventory", "roots": ["root/inventory"], "adapters": [] }
+    ],
+    "specs": [
+      { "fileId": "root/inventory/openapi.json", "serviceId": "inventory", "format": "openapi" },
+      { "fileId": "root/inventory/inventory.proto", "serviceId": "inventory", "format": "proto" }
+    ],
+    "clients": [],
+    "channels": [],
+    "maxFiles": 1000,
+    "maxInputBytes": 32000000,
+    "maxOutputBytes": 32000000,
+    "maxNodes": 100000,
+    "maxOperations": 10000,
+    "maxRelations": 20000,
+    "maxReferences": 20000,
+    "maxSchemaDepth": 32,
+    "timeoutMs": 60000
+  }
+}

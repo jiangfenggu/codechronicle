@@ -48,7 +48,7 @@ async function readEntry(git: Git, repo: Repository, sha: string, cfg: ProjectCo
       ? ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=3", parents[0], sha, "--", ...selected]
       : ["show", "--format=", "--root", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=3", sha, "--", ...selected];
     try {
-      const raw = await git.raw(repo.root, args);
+      const raw = await git.raw(repo.root, ["--literal-pathspecs", ...args]);
       truncated ||= raw.length > cfg.maxDiffChars;
       diff = raw.slice(0, cfg.maxDiffChars);
     } catch (e) {
@@ -69,7 +69,10 @@ export async function updateHistory(git: Git, repo: Repository, cfg: ProjectConf
   const bounded = reachable.slice(0, cfg.maxHistory);
   const wanted = new Set(bounded);
   const oldEntries = old?.entries ?? [];
-  const cached = new Map(oldEntries.filter((e) => wanted.has(e.sha)).map((e) => [e.sha, e]));
+  // A shallow boundary is rendered as a root by Git. Deepening can reveal its
+  // parents even while the repository remains shallow; refresh those entries.
+  const cached = new Map(oldEntries.filter((e) => wanted.has(e.sha) &&
+    !(old?.shallow && e.parents.length === 0)).map((e) => [e.sha, e]));
   const missing = bounded.filter((sha) => !cached.has(sha));
   const batch = missing.slice(0, cfg.historyBatch);
   for (const sha of batch) cached.set(sha, await readEntry(git, repo, sha, cfg));

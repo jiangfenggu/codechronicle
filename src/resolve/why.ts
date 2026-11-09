@@ -18,7 +18,7 @@
  */
 
 import * as fs from "node:fs";
-import { run } from "../exec";
+import { runLegacyModel, type AiConfig } from "../ai/client";
 import type { Confidence } from "../types";
 import type { Logger } from "../logger";
 import type { SwitchGuard } from "../switches";
@@ -167,6 +167,7 @@ export function parseWhyOutput(raw: string): Omit<WhyResult, "durationMs"> {
 export interface WhyOptions {
   guard: SwitchGuard;
   piExe: string;
+  ai?: AiConfig;
   timeoutMs: number;
   model: { provider: string; id: string; thinking?: string };
   promptTemplate: string;
@@ -198,16 +199,12 @@ export async function inferWhy(
   if (!sw.allowed) {
     return fail(`AI 未启用（${sw.reason}）`);
   }
-  if (!fs.existsSync(opts.piExe)) return fail(`pi 不存在: ${opts.piExe}`);
 
   const prompt = buildWhyPrompt(input, opts.promptTemplate);
-  const modelArg = `${opts.model.provider}/${opts.model.id}`;
+
 
   try {
-    const r = await run(opts.piExe, ["-p", "--no-tools", "--no-session", "--model", modelArg], {
-      timeoutMs: opts.timeoutMs,
-      stdin: prompt,
-    });
+    const r = await runLegacyModel(opts, prompt);
     if (r.timedOut) return fail(`超时（${opts.timeoutMs}ms）`);
     if (r.code !== 0) return fail(`退出码 ${r.code}`);
 

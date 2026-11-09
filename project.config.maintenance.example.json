@@ -1,0 +1,16 @@
+{
+  "root": "../my-project",
+  "output": "../my-project-knowledge",
+  "gitExe": "git",
+  "memoryGovernance": {
+    "scenario": { "mode": "off", "maxFacts": 128, "maxEntries": 2000 },
+    "maintenance": {
+      "enabled": false,
+      "useEmbedding": false,
+      "maxEntries": 2000,
+      "maxPairs": 5000,
+      "maxProposals": 100
+    }
+  },
+  "validation": {}
+}

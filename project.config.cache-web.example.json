@@ -1,0 +1,27 @@
+{
+  "root": "../my-project",
+  "output": "../my-project-knowledge",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8787,
+    "tokenEnv": "PROJECT_SERVICE_TOKEN",
+    "allowedActions": [
+      "index",
+      "cache-plan"
+    ]
+  },
+  "web": {
+    "enabled": false,
+    "allowTasks": false,
+    "allowReview": false,
+    "allowApply": false
+  },
+  "cacheMaintenance": {
+    "enabled": false,
+    "allowQuarantine": false,
+    "maxFiles": 10000,
+    "maxScanBytes": 64000000,
+    "maxReferences": 20000,
+    "maxPlanFiles": 1000
+  }
+}

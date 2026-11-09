@@ -14,13 +14,14 @@
  */
 
 import * as fs from "node:fs";
-import { run } from "../exec";
+import { runLegacyModel, type AiConfig } from "../ai/client";
 import type { Confidence, ConflictClassification, ConflictSides, ResolveDecision } from "../types";
 import type { Logger } from "../logger";
 
 export interface AiResolveOptions {
   /** pi 可执行文件 */
   piExe: string;
+  ai?: AiConfig;
   /** 超时（毫秒） */
   timeoutMs: number;
   /** 模型（动态配置） */
@@ -280,28 +281,15 @@ export async function aiResolve(
   });
 
   if (!opts.enabled) return fail("第4层 AI 未启用");
-  if (!fs.existsSync(opts.piExe)) return fail(`pi 可执行文件不存在: ${opts.piExe}`);
 
   const prompt = buildPrompt(opts.promptTemplate, sides, cls, extra);
-  const modelArg = `${opts.model.provider}/${opts.model.id}`;
 
-  const args = [
-    "-p",
-    "--no-tools", // ★ AI 无文件权限
-    "--no-session",
-    "--model",
-    modelArg,
-  ];
-
-  logger.info(`[ai] 调用 AI 合并 ${sides.file}（模型 ${modelArg}，提示词 ${prompt.length} 字符）`);
+  logger.info(`[ai] 调用 AI 合并 ${sides.file}（提示词 ${prompt.length} 字符）`);
 
   let stdout = "";
   let stderr = "";
   try {
-    const r = await run(opts.piExe, args, {
-      timeoutMs: opts.timeoutMs,
-      stdin: prompt, // ★ 提示词走 stdin
-    });
+    const r = await runLegacyModel(opts, prompt);
     stdout = r.stdout;
     stderr = r.stderr;
     if (r.timedOut) return fail(`AI 调用超时（${opts.timeoutMs}ms）`);

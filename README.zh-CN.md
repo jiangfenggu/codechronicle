@@ -1,198 +1,109 @@
-# Gitpull
+# CodeChronicle
 
-[English](README.md) · **简体中文**
+**让代码理解有据可查，让项目记忆经过审核。**
 
-从源码与 Git 历史建立本地知识库，将需求转化为可以先审查、再应用的代码改动。
+[English](README.md) · [使用指南](docs/public/getting-started.md) · [架构与代码地图](docs/public/architecture.md) · [验证记录](docs/public/validation.md) · [MIT 许可](LICENSE)
 
-Gitpull 将当前源码基线与历史证据结合，支持单仓库、多仓库父目录，以及没有 Git 历史的
-源码目录。AI 功能通过使用者自行配置的模型适配命令运行。
+CodeChronicle 把源码和 Git 历史组织成可追溯的本地知识库与图工作台。
+你可以沿关系查看双边源码，让知识经过审核后进入长期记忆，也可以先审查 AI 提案再应用代码改动。
 
-## 核心能力
+索引和图浏览无需大模型。问答、知识提取、代码提案使用你显式配置的模型；embedding 单独可选。
 
-| 能力 | 行为 |
+![图工作台：语言筛选、可能分派关系与双边源码依据](docs/public/images/graph-explorer.png)
+
+*真实界面截图，内容来自合成 Python 样例。当前界面与 npm 包沿用早期名称 `gitpull`。*
+
+## 它解决哪些问题
+
+| 场景 | 已实现能力 |
 | --- | --- |
-| 源码索引 | 读取不同语言的 UTF-8 源码、配置和说明，未知扩展按文本处理。 |
-| 历史索引 | 增量记录提交关系、消息、文件变化、重命名及有大小限制的 diff。 |
-| 知识文档 | 生成确定性的工程总览，也可生成带证据引用的 AI 解释文档。 |
-| 项目问答 | 检索相关文件，允许模型补读指定源码范围后再回答。 |
-| 需求实现 | 分析需求、读取依据，在独立工作区内生成精确代码编辑。 |
-| 审查产物 | 保存 patch、修改理由、基线指纹和配置的验证结果。 |
+| 接手陌生代码库 | 增量源码／Git 索引、BM25 检索、文件与完整提交证据、明确的覆盖缺口 |
+| 追踪代码关系 | JS/TS 静态图；Java、Python、Go 有限深度解析；语言、边等级、方向与跳数筛选 |
+| 理解跨服务边界 | OpenAPI/Proto 声明、受支持的 Spring Web/OpenFeign 与 Spring Kafka 静态关联、快照与差异 |
+| 积累可复用知识 | 知识／经验修订账本、人工审核、来源与场景资格、术语及演进记录 |
+| 生成可审查改动 | 独立提案工作区、patch、验证结果与依据，不自动合并 |
+| 维护本地知识库 | 鉴权工作台、任务回执与取消、一致备份恢复、独立审核的缓存维护 |
+| 验证检索行为 | 封存资料、只读原生绑定、独立计分、词法／向量冷／热／重建对照和真实请求预算 |
 
-项目知识流程不修改源工作区，不 fetch、不 push，也不自动应用 patch。代码生成的结果是
-待审查产物，不会自动合并。
+## 五分钟开始：无需模型
 
-## 环境要求
+准备 **Node.js 22.13+** 和 **Git**。当前完整验收环境为 Windows x64，
+其他操作系统尚未获得同等端到端验收结论。
 
-- Node.js **22 或更新版本**及 npm。
-- Git 已加入 `PATH`，或通过 `gitExe` 配置可执行文件路径。
-- `explain`、`ask`、`develop` 需要配置文本模型命令。
-
-`index` 不需要模型、API key 或历史提交。集成测试已在 Windows 上运行；其他操作系统仍需
-在使用者环境中验证。部分旧命令及生成消息目前使用中文。
-
-## 快速开始
-
-克隆本仓库后执行：
-
-```sh
+```bash
+git clone https://github.com/jiangfenggu/codechronicle.git
+cd codechronicle
 npm ci
 npm run build
-npm run project -- index --root ../my-project --output ../my-project-knowledge
+
+# 替换为你的项目；输出目录必须与源码目录互不包含。
+node dist/project/cli.js index --root ../my-project --output ../my-project-knowledge
+node dist/project/cli.js language-inspect --root ../my-project --output ../my-project-knowledge
+node dist/project/cli.js graph --root ../my-project --output ../my-project-knowledge
 ```
 
-将示例路径替换为自己的目录。输出目录必须与源码目录分离，两者不能互相包含。
+输出包含索引、源码快照、Git 证据和图产物。这些命令不运行目标项目的业务代码。
+首次图使用 JS/TS 提供器；Java/Python/Go 深度解析需准备固定助手并显式开启配置。
 
-命令会在输出目录生成 `knowledge.md`、`index.json` 和 `omissions.json`。
-缺少历史会被明确标注，不会阻止从当前源码建库。
+要使用页面，把 [Web 示例](project.config.web.example.json) 复制为 `project.config.json`，
+填写源码和输出目录，设置 `web.enabled=true`，再配置本机访问令牌并运行 `serve`。
+[使用指南](docs/public/getting-started.md)包含 PowerShell／Shell 命令、模型接入和备份恢复步骤。
 
-## 配置
+## 核心工程取舍
 
-将 [project.config.example.json](project.config.example.json) 复制为 `project.config.json`，
-根据自己的环境修改。本机配置已被 Git 忽略。
+- **证据有版本。** 文件引用绑定完整摘要与行号，Git 引用使用完整提交 ID。资料过期时保留缺口。
+- **检索不能代替审核。** 向量排序只对合格条目生效，模型输出先成为候选，人工批准是独立操作。
+- **关系图有可信等级。** 语法引用、静态绑定和可能分派分别展示；未知目标不猜成确定调用。
+- **超时不等于回滚。** 写操作记录意图与回执，结果未知时先观察，不能自动重放请求。
+- **查看不触发执行。** 工作台 GET 不偷偷建库、调用模型、打开 SQLite 做维护或运行业务命令。
 
-```json
-{
-  "root": "../my-project",
-  "output": "../my-project-knowledge",
-  "gitExe": "git",
-  "validation": {}
-}
-```
+[架构文档](docs/public/architecture.md)逐项说明检索、资格门禁、工具结果校验、
+快照一致性和恢复记录，并链接到实际代码，方便从系统设计追到实现。
 
-配置中的相对路径以配置文件所在目录为基准；命令行路径以当前工作目录为基准。
-`--config` 与 `--root`、`--output` 参数组合二选一，不要混用。
+## 验证过什么
 
-### 连接模型
+2026 年 11 月的实现验收：**1392 项测试，1391 通过、0 失败、1 项 Windows 文件符号链接权限跳过**；
+另有 124 项联合专项和 24 组浏览器流程通过。这是本机验收记录，不冒充 GitHub CI 或跨平台通过。
 
-在**本机配置**中添加 `ai`。适配程序必须从标准输入读取提示词，在标准输出中仅返回模型
-响应，并在失败时返回非零退出码。
+两个真实工作区分别索引 **611／633 份文本**，验证了索引、引用、工作台和备份恢复。
+10 个预先确定的工程定位问题：前十候选命中 10/10，默认上下文命中 9/10，
+实际候选显式补读后命中 10/10；362 段引用逐段核对原文、行号与摘要。
 
-例如，使用另外安装的 Pi CLI：
+这些问题包含实际定位时会用到的符号名，参照由开发者阅读代码后固定，
+**不是独立人工基准，也不是通用业务问答准确率**。真实生成模型与 embedding 效果仍未测。
+公开仓库只保留脱敏汇总，真实项目正文、本机路径、密钥和原始运行资料不提交。
+详见[验收边界与复现方式](docs/public/validation.md)。
 
-```json
-{
-  "ai": {
-    "command": "pi",
-    "args": ["-p", "--no-tools", "--no-session", "--model", "YOUR_PROVIDER/YOUR_MODEL"],
-    "timeoutMs": 180000
-  }
-}
-```
+## 当前边界
 
-如果 Windows 上安装的是批处理包装器，将 `command` 改为 `pi.cmd`。也可以使用原生可执行
-文件，或 `node` 加适配脚本路径。本项目不内置或替使用者选择模型供应商。
+定位是**单操作者、本机可信项目工具**。团队权限、永久清除、在线数据库维护和完整外部依赖语义尚未完成。
+静态解析不等于操作系统沙箱。接入模型后，选定材料可能发送给配置的服务；本地索引无需外部服务。
 
-密钥请通过适配器自己的凭证存储或环境变量配置，不要写进受版本控制的文件或命令参数。
-适配器是受信任的本地进程，应关闭文件和命令工具；独立工作目录不是操作系统沙箱。
-
-### 配置验证
-
-验证命令在生成的工作区内执行。单仓库使用 ID `root`，多仓库使用各自目录名。
-
-```json
-{
-  "validation": {
-    "root": [
-      { "command": "node", "args": ["--test"], "timeoutMs": 120000 }
-    ]
-  }
-}
-```
-
-命令采用可执行文件和参数数组。请配置适合目标项目的构建、测试命令。
-依赖不会自动安装，不要将部署或发布脚本配置为验证命令。
-
-## 常用命令
-
-```sh
-# 建立或更新源码、历史索引，不调用模型。
-npm run project -- index --config project.config.json
-
-# 生成项目组成及已有演进历史的 AI 解释。
-npm run project -- explain --config project.config.json
-
-# 询问当前实现。
-npm run project -- ask --config project.config.json --question "项目如何启动？"
-
-# 生成待审查的代码改动。
-npm run project -- develop --config project.config.json --requirement "增加筛选功能并补测试"
-
-# 从 UTF-8 文件读取较长的需求。
-npm run project -- develop --config project.config.json --requirement-file request.txt
-
-npm run project -- --help
-```
-
-命令会刷新当前源码基线并推进历史回填。需求存在阻塞歧义时，结果会列出待确认问题，
-不会猜测后继续生成代码。
-
-## 审查产物
-
-```text
-output/
-  index.json            源码基线与历史证据
-  knowledge.md          确定性的工程结构和历史总览
-  understanding.md      explain 生成的 AI 解释
-  omissions.json        未纳入索引的文件及原因
-  curated.md            可选，由使用者维护的补充知识
-  answer.md             最近一次问答
-  reviews/<run>/
-    plan.json           需求分析和补读请求
-    proposal.json       精确编辑与证据引用
-    manifest.json       状态、基线指纹和验证结果
-    review.md           审查说明
-    workspace/          独立源码副本
-    patches/            按仓库生成的 Git patch
-```
-
-patch 相对于本次捕获的源文件，基线可能包含原有未提交修改，并不一定相对于远端分支。
-请核对基线与差异后再自行应用。
-
-| 状态 | 含义 |
+| 能力 | 支持边界 |
 | --- | --- |
-| `ready-for-review` | 已生成改动，且配置的验证成功；仍须人工审查。 |
-| `unverified` | 至少一个受影响仓库没有配置验证。 |
-| `validation-failed` | 验证失败、无法得出结论，或修改了保存的 patch 之外的内容。 |
-| `needs-clarification` | 需求需要补充信息。 |
-| `failed` | 执行、证据、路径、编辑或源码基线检查失败。 |
+| Git／文本证据 | 语言无关，未知语言也进入通用路径 |
+| JS/TS | 已索引文件内的静态关系；动态行为和运行时关系仍有缺口 |
+| Java／Python／Go | 显式固定助手、有限语义与来源校验，依赖和平台缺口逐项报告 |
+| 契约 | 支持的声明／框架子集，不证明完整兼容或真实消息运行效果 |
+| AI 问答与提案 | 需你的模型、允许发送的资料范围与真实验证命令 |
+| 备份 | 备份本工具的知识／输出状态，源仓库需另行备份 |
 
-退出码：`0` 表示完成，`1` 表示需要审查或补充信息，`2` 表示配置或执行错误。
-对于 `develop`，只有 `ready-for-review` 返回 `0`。
+## 阅读源码与参与贡献
 
-## 能力范围
+主要技术：**TypeScript、React、SQLite、TypeScript Compiler API、JDK Compiler Trees、Python AST、Go parser/types**。
+核心代码含中文注释，并用 Java 概念解释 TypeScript、异步调用和 Agent 工具边界。
 
-- 文本索引与编辑不等于对每种语言提供完整语法或语义分析；符号和 import 是启发式线索。
-- 仓库发现支持单仓库根目录，或父目录下一层的 Git 仓库。多仓库模式不收录父目录的散落文件。
-- 历史受 `historyBatch`、`maxHistory`、`maxDiffChars` 限制。浅克隆或未完成回填不会被标记
-  为完整，反复执行索引可以推进回填。
-- AI 上下文有预算，解释文档不能证明已经理解每个文件或业务规则；提交信息不能证明未记录
-  的作者动机。
-- 工作区复制已索引 UTF-8 文本，不包含依赖、二进制资源、排除文件或源仓库 `.git`。
-- 验证只能确认配置命令所检查的内容；代码和解释仍需要审查。更新 AI 文档需重新执行 `explain`。
+- [使用指南](docs/public/getting-started.md)：CLI、Web、模型、语言工具和维护。
+- [架构与代码地图](docs/public/architecture.md)：关键设计与实现入口。
+- [TypeScript 与 Agent 学习路线](docs/public/learning.zh-CN.md)：从真实模块和失败反例入门。
+- [贡献指南](CONTRIBUTING.md)：环境、专项测试与全量回归前提。
+- [安全说明](SECURITY.md)：资料边界和问题反馈方式。
 
-预算参数见配置模板。通过 `omissions.json` 和 `index.json` 中的
-`history.<仓库>.complete` 可以判断覆盖范围。
+欢迎提交最小可复现的解析缺口、脱敏回归样例、文档改进和平台验证结果。
+问题反馈尽量包含工具版本、期望行为、实际覆盖报告和最小源码，方便复现。
 
-## 隐私与本地数据
+如果这个项目帮助你理解代码库或设计更可审查的 Agent 工作流，欢迎点 Star，让更多开发者发现它。
 
-本机模型配置、凭证、生成知识库、审查产物、内部文档和本机专用脚本不纳入版本控制。
-仓库提供通用示例，不附带维护者的实际工作配置。
+## 许可
 
-选中的源码与历史会发送给模型适配器。云端适配器会将这些材料发送给其服务提供方；
-需要本地处理时，请选择相应的本地适配器。文件名排除不能保证源码没有密钥，
-索引前请检查目标项目并配置 `exclude`。
-
-## 开发与测试
-
-```sh
-npm run typecheck
-npm run test:all
-npm run test:project
-```
-
-测试使用临时 Git 仓库和注入的模型响应，验证索引、历史、编辑和隔离行为，
-不代表真实模型的准确率。
-
-旧多仓库拉取及冲突流程仍可通过 `dist/main.js` 和
-[config.example.json](config.example.json) 使用。它与项目知识流程分离，
-仍保留 Java 相关假设；启用源工作区写入之前，应独立评估适用性。
+[MIT](LICENSE)。第三方依赖保留各自许可，见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。

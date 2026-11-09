@@ -13,10 +13,36 @@ import { runExpect, lines, GIT_OK, GIT_CONFLICT, GIT_FATAL } from "./exec";
 import type { ExecResult } from "./types";
 
 export class Git {
+  /**
+   * 提交触发器专用的有界只读命令。禁用 lazy fetch、可替换历史、fsmonitor 和外部 diff。
+   * Java 对照：ProcessBuilder 参数数组；maxBytes 是进程输出硬上限，越界不消费半份协议。
+   */
+  async triggerRead(repoPath: string, args: string[], maxBytes = 1000000, accept = [0]): Promise<ExecResult> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64000000) throw new Error("trigger-git-budget");
+    return runExpect(this.exe, ["--no-optional-locks", "--no-replace-objects", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "diff.external=", "-c", "submodule.recurse=false", "-C", repoPath, ...args], accept, {
+      timeoutMs: this.timeoutMs, maxBuffer: maxBytes, maxStderrBytes: 4096, strictUtf8: true,
+      env: { GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never", GIT_NO_REPLACE_OBJECTS: "1" },
+    });
+  }
   constructor(
     private readonly exe: string,
     private readonly timeoutMs: number,
   ) {}
+
+  /**
+   * 显式只读工具探测，不指定 -C、不扫描仓库、不运行 hook 或任意 Git 子命令。
+   * @returns 经过固定格式验证的版本文本，不能把任意工具 stdout 当诊断正文回显。
+   */
+  async version(): Promise<string> {
+    const env: NodeJS.ProcessEnv = {};
+    for (const name of ["PATH", "Path", "PATHEXT", "SystemRoot", "WINDIR"]) if (process.env[name] !== undefined) env[name] = process.env[name];
+    const result = await runExpect(this.exe, ["--version"], [GIT_OK], {
+      timeoutMs: this.timeoutMs, maxBuffer: 4096, maxStderrBytes: 4096, strictUtf8: true, env, envMode: "replace",
+    });
+    const value = result.stdout.trim();
+    if (!/^git version [0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.+_-]{0,64}$/.test(value)) throw new Error("Git 版本探测响应无效");
+    return value;
+  }
 
   /** 只读命令：接受 0；128 视为致命错误抛出 */
   private async read(repoPath: string, args: string[]): Promise<ExecResult> {

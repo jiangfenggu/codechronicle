@@ -1,4 +1,4 @@
-import { checkedEvidence, jsonObject, stringList, textField } from "./model";
+import { checkedEvidence, checkedText, jsonObject, stringList, textField } from "./model";
 import { relativePath } from "./paths";
 import { excluded } from "./scan";
 import type { ProjectConfig, ProjectIndex } from "./types";
@@ -32,9 +32,9 @@ export function parseProposal(raw: string, index: ProjectIndex, cfg: ProjectConf
       throw new Error("search/replace 格式错误或过大");
     }
     return { file, operation: e.operation, search: e.search, replace: e.replace,
-      reason: textField(e.reason, "reason"), evidence: checkedEvidence(e.evidence, evidence) };
+      reason: checkedText(e.reason, "reason", evidence), evidence: checkedEvidence(e.evidence, evidence) };
   });
-  return { summary: textField(o.summary, "summary"), edits, questions: stringList(o.questions, "questions") };
+  return { summary: checkedText(o.summary, "summary", evidence), edits, questions: stringList(o.questions, "questions").map((item) => checkedText(item, "question", evidence)) };
 }
 
 /** Validate every edit in memory before writing anything. No fuzzy replacements. */

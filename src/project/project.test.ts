@@ -3,6 +3,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
+import { pathToFileURL } from "node:url";
 import { Git } from "../git";
 import { run, ExecError, spawnTarget } from "../exec";
 import { extractCommits } from "../kb/extract";
@@ -12,7 +13,7 @@ import { buildProjectIndex } from "./index";
 import { hash, isWithin, relativePath } from "./paths";
 import { materializeEdits, type CodeEdit } from "./edits";
 import { developProject } from "./review";
-import { answerProject, explainProject } from "./model";
+import { answerProject, explainProject, jsonObject } from "./model";
 import { rankFiles } from "./retrieve";
 import type { Model } from "./types";
 
@@ -237,7 +238,7 @@ test("生成期间源文件变化拒绝审查落盘；不能覆盖未索引的�
     f.write("math.js", "module.exports = () => { return 1; };\n");
     f.write("hidden.py", "user-owned\n");
     result = await developProject(index, f.cfg, "新增文件", twoStage([{ ...change, file: "root/hidden.py", operation: "create", search: "", replace: "bad\n" }]));
-    assert.equal(result.status, "failed"); assert.match(result.error!, /已存在/);
+    assert.equal(result.status, "failed"); assert.match(result.error!, /已存在|文件清单已变化/);
   } finally { f.cleanup(); }
 });
 
@@ -314,4 +315,227 @@ test("Windows 批处理支持含空格的程序路径和参数，拒绝 shell �
     assert.throws(() => spawnTarget(bat, ["x&whoami"]), /不安全/);
     assert.throws(() => spawnTarget(bat, ["%PATH%"]), /不安全/);
   } finally { f.cleanup(); }
+});
+
+test("无 Git 扫描在遍历前排除大目录和本地私有配置", async () => {
+  const f = fixture();
+  try {
+    f.cfg.maxFiles = 1;
+    f.cfg.exclude = ["root/archive"];
+    for (let i = 0; i < 30; i++) f.write(`archive/${i}.txt`, "excluded content");
+    f.write(".local/model.json", "private-marker");
+    f.write(".codex/settings.json", "private-marker");
+    f.write("settings.local.json", "private-marker");
+    f.write("project.config.json", "private-marker");
+    f.write("main.py", "print('hello')\n");
+    const index = await buildProjectIndex(f.cfg);
+    assert.deepEqual(index.files.map((x) => x.path), ["main.py"]);
+    assert.ok(!JSON.stringify(index).includes("private-marker"));
+  } finally { f.cleanup(); }
+});
+
+test("历史 diff 使用字面路径，方括号文件不能带入已排除文件", async () => {
+  const f = fixture();
+  try {
+    await init(f.root);
+    f.write("[ab].txt", "allowed-marker\n");
+    f.write("a.txt", "excluded-marker\n");
+    f.cfg.exclude = ["a.txt"];
+    await commit(f.root, "initial");
+    let index = await buildProjectIndex(f.cfg);
+    assert.match(index.history.root!.entries[0]!.diff, /allowed-marker/);
+    assert.ok(!JSON.stringify(index).includes("excluded-marker"));
+    f.write("[ab].txt", "updated-allowed-marker\n");
+    f.write("a.txt", "updated-excluded-marker\n");
+    await commit(f.root, "update");
+    index = await buildProjectIndex(f.cfg);
+    assert.match(index.history.root!.entries.at(-1)!.diff, /updated-allowed-marker/);
+    assert.ok(!JSON.stringify(index).includes("excluded-marker"));
+  } finally { f.cleanup(); }
+});
+
+test("浅克隆逐步加深时刷新旧边界的父提交和 diff", async () => {
+  const f = fixture();
+  try {
+    await init(f.root);
+    const shas: string[] = [];
+    for (let i = 1; i <= 3; i++) {
+      f.write("main.js", `const value = ${i};\n`);
+      shas.push(await commit(f.root, `step ${i}`));
+    }
+    const clone = path.join(f.base, "shallow");
+    await git.raw(f.base, ["clone", "--quiet", "--depth=1", pathToFileURL(f.root).href, clone]);
+    const cfg = parseProjectConfig({ root: clone, output: path.join(f.base, "shallow-out") });
+    let index = await buildProjectIndex(cfg);
+    assert.deepEqual(index.history.root!.entries[0]!.parents, []);
+    await git.raw(clone, ["fetch", "--quiet", "--deepen=1"]);
+    index = await buildProjectIndex(cfg);
+    assert.equal(index.history.root!.shallow, true);
+    assert.deepEqual(index.history.root!.entries.find((x) => x.sha === shas[2])!.parents, [shas[1]]);
+    assert.match(index.history.root!.entries.find((x) => x.sha === shas[2])!.diff, /-const value = 2/);
+    await git.raw(clone, ["fetch", "--quiet", "--unshallow"]);
+    index = await buildProjectIndex(cfg);
+    assert.equal(index.history.root!.complete, true);
+    assert.deepEqual(index.history.root!.entries.find((x) => x.sha === shas[1])!.parents, [shas[0]]);
+  } finally { f.cleanup(); }
+});
+
+test("验证修改源码并隐藏于暂存区仍不得报告通过", async () => {
+  const f = fixture();
+  try {
+    f.write("math.js", "module.exports = () => { return 1; };\n");
+    f.write("helper.js", "module.exports = 1;\n");
+    f.cfg.validation.root = [{ command: process.execPath, args: ["-e",
+      "require('node:fs').writeFileSync('helper.js','module.exports = 999;\\n');" +
+      "require('node:child_process').execFileSync('git',['add','helper.js']);"], timeoutMs: 10000 }];
+    const index = await buildProjectIndex(f.cfg);
+    const result = await developProject(index, f.cfg, "返回2", twoStage([change]));
+    assert.equal(result.status, "validation-failed", result.error);
+    assert.ok(result.validation.some((v) => v.status === "inconclusive" && v.output.includes("helper.js")));
+    assert.equal(fs.readFileSync(path.join(f.root, "helper.js"), "utf8"), "module.exports = 1;\n");
+  } finally { f.cleanup(); }
+});
+
+test("验证修改兄弟仓库或在其中生成文件不得报告通过", async () => {
+  const f = fixture();
+  try {
+    for (const repo of ["app", "lib"]) {
+      fs.mkdirSync(path.join(f.root, repo)); await init(path.join(f.root, repo));
+      f.write(`${repo}/math.js`, "module.exports = () => { return 1; };\n");
+    }
+    const index = await buildProjectIndex(f.cfg);
+    const model: Model = async () => JSON.stringify({ summary: "调整返回值", readFiles: [], questions: [], edits: [
+      { ...change, file: "app/math.js", evidence: ["F:app/math.js"] },
+    ] });
+    for (const target of ["math.js", "new.js"]) {
+      f.cfg.validation.app = [{ command: process.execPath, args: ["-e",
+        `require('node:fs').writeFileSync('../lib/${target}','unexpected change');`], timeoutMs: 10000 }];
+      const result = await developProject(index, f.cfg, "返回2", model);
+      assert.equal(result.status, "validation-failed", result.error);
+      assert.ok(result.validation.some((v) => v.repo === "lib" && v.status === "inconclusive"));
+    }
+    assert.equal(fs.readFileSync(path.join(f.root, "lib/math.js"), "utf8"), "module.exports = () => { return 1; };\n");
+    assert.ok(!fs.existsSync(path.join(f.root, "lib/new.js")));
+  } finally { f.cleanup(); }
+});
+
+test("大量本地历史按批次回填，达到上限不误报完整", async () => {
+  const f = fixture();
+  try {
+    await init(f.root);
+    let stream = "";
+    for (let i = 0; i < 120; i++) {
+      const content = `const value = ${i};\n`;
+      const message = `step ${i}\n`;
+      stream += `commit refs/heads/fixture\ncommitter Test <test@example.invalid> ${1700000000 + i} +0000\n` +
+        `data ${Buffer.byteLength(message)}\n${message}M 100644 inline main.js\ndata ${Buffer.byteLength(content)}\n${content}\n`;
+    }
+    const imported = await run("git", ["-C", f.root, "fast-import", "--quiet"], { stdin: stream + "done\n" });
+    assert.equal(imported.code, 0, imported.stderr);
+    await git.raw(f.root, ["checkout", "--quiet", "fixture"]);
+    f.cfg.maxHistory = 20; f.cfg.historyBatch = 7;
+    for (const count of [7, 14, 20, 20]) {
+      const index = await buildProjectIndex(f.cfg);
+      assert.equal(index.history.root!.entries.length, count);
+      assert.equal(index.history.root!.complete, false);
+      assert.equal(new Set(index.history.root!.entries.map((e) => e.sha)).size, count);
+    }
+  } finally { f.cleanup(); }
+});
+
+test("CLI 从配置读取真实子进程模型，贯通建库、解释、问答和审查", async () => {
+  const f = fixture();
+  try {
+    f.write("math.js", "module.exports = () => { return 1; };\n");
+    const adapter = path.join(f.base, "adapter.js");
+    fs.writeFileSync(adapter, `const fs = require('node:fs');
+const prompt = fs.readFileSync(0, 'utf8');
+let response;
+if (prompt.includes('现在产出可审查')) response = ${JSON.stringify({ summary: "返回2", edits: [change], questions: [] })};
+else if (prompt.includes('先分析需求')) response = {summary:'修改返回值', readFiles:[], questions:[]};
+else if (prompt.includes('为回答问题选择')) response = {readFiles:[]};
+else if (prompt.includes('解释项目当前组成')) response = {summary:'示例工程', sections:[{title:'入口', text:'math.js 导出函数', evidence:['F:root/math.js'], inferred:false}], questions:[]};
+else response = {answer:'返回1', evidence:['F:root/math.js'], uncertainties:['没有历史']};
+process.stdout.write(JSON.stringify(response));
+`);
+    const config = path.join(f.base, "project.config.json");
+    fs.writeFileSync(config, JSON.stringify({ ...f.cfg, root: "./source", output: "./out",
+      ai: { command: process.execPath, args: [adapter], timeoutMs: 10000 },
+      validation: { root: [{ command: process.execPath,
+        args: ["-e", "require('node:assert').equal(require('./math')(),2)"], timeoutMs: 10000 }] },
+    }));
+    const request = path.join(f.base, "request.txt");
+    fs.writeFileSync(request, "返回2并保留源工作区\n");
+    for (const [action, args] of [
+      ["index", []], ["explain", []], ["ask", ["--question", "返回什么"]],
+      ["develop", ["--requirement-file", request]],
+    ] as const) {
+      const result = await run(process.execPath, [path.join(__dirname, "cli.js"), action, "--config", config, ...args],
+        { cwd: f.base, timeoutMs: 30000 });
+      assert.equal(result.code, 0, `${action}: ${result.stderr}\n${result.stdout}`);
+      if (action === "develop") assert.equal(JSON.parse(result.stdout).status, "ready-for-review");
+    }
+    for (const file of ["knowledge.md", "understanding.md", "answer.md", "index.json"]) {
+      assert.ok(fs.existsSync(path.join(f.cfg.output, file)), file);
+    }
+    assert.equal(fs.readFileSync(path.join(f.root, "math.js"), "utf8"), "module.exports = () => { return 1; };\n");
+    assert.ok(!fs.existsSync(path.join(f.cfg.output, ".project.lock")));
+  } finally { f.cleanup(); }
+});
+
+test("损坏或内容不一致的源码缓存从真实文件重建", async () => {
+  const f = fixture();
+  try {
+    f.write("math.js", "module.exports = () => 1;\n");
+    const initial = await buildProjectIndex(f.cfg);
+    const file = path.join(f.cfg.output, "index.json");
+    const invalidSymbols = structuredClone(initial); invalidSymbols.files[0]!.symbols = null as never;
+    const invalidHistory = structuredClone(initial); invalidHistory.history.root!.entries = [null as never];
+    const inconsistentText = structuredClone(initial); inconsistentText.files[0]!.text = "corrupt-cache-marker";
+    for (const cached of [invalidSymbols, invalidHistory, inconsistentText, { ...initial, files: [null] }]) {
+      fs.writeFileSync(file, JSON.stringify(cached));
+      const index = await buildProjectIndex(f.cfg);
+      assert.equal(index.files[0]!.text, "module.exports = () => 1;\n");
+      assert.equal(index.files[0]!.hash, hash(index.files[0]!.text));
+      assert.equal(index.reusedFiles, 0);
+    }
+  } finally { f.cleanup(); }
+});
+
+test("非法模型 JSON 的错误和审查记录不包含响应正文", async () => {
+  const f = fixture();
+  try {
+    const raw = "private-response-marker is not JSON";
+    assert.throws(() => jsonObject(raw), (error: Error) => !error.message.includes("private-response-marker"));
+    f.write("math.js", "module.exports = () => 1;\n");
+    const index = await buildProjectIndex(f.cfg);
+    const result = await developProject(index, f.cfg, "返回2", async () => raw);
+    assert.equal(result.status, "failed");
+    assert.ok(!fs.readFileSync(path.join(result.directory, "manifest.json"), "utf8").includes("private-response-marker"));
+    assert.ok(!fs.readFileSync(path.join(result.directory, "review.md"), "utf8").includes("private-response-marker"));
+  } finally { f.cleanup(); }
+});
+
+test("命令超时终止持有输出管道的子进程树", async () => {
+  const childCode = "process.stdout.write(String(process.pid));setTimeout(()=>{},10000);";
+  const parentCode = `require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(childCode)}],` +
+    "{stdio:['ignore','inherit','inherit']});setTimeout(()=>{},10000);";
+  const started = Date.now();
+  const result = await run(process.execPath, ["-e", parentCode], { timeoutMs: 800 });
+  const pid = Number(result.stdout);
+  try {
+    assert.equal(result.timedOut, true);
+    assert.ok(Date.now() - started < 5000, "超时后仍被继承的管道阻塞");
+    assert.ok(Number.isInteger(pid) && pid > 0, "测试子进程未启动");
+    assert.throws(() => process.kill(pid, 0), "测试子进程在超时后仍存活");
+  } finally {
+    if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, "SIGKILL"); } catch { /* Already terminated. */ } }
+  }
+});
+
+test("超量输出立即停止命令，而不是等待自然退出", async () => {
+  const started = Date.now();
+  await assert.rejects(run(process.execPath, ["-e", "process.stdout.write('x'.repeat(10000));setTimeout(()=>{},10000);"],
+    { timeoutMs: 10000, maxBuffer: 100 }), (error: unknown) => error instanceof ExecError && error.reason === "output-limit");
+  assert.ok(Date.now() - started < 5000);
 });

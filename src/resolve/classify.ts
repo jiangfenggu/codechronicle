@@ -22,6 +22,7 @@ import type {
   ConflictSides,
   FileType,
 } from "../types";
+import { fileLanguageCapabilities, identifyFileLanguage } from "../languages/registry";
 
 // ---------------------------------------------------------------- 行处理
 
@@ -100,7 +101,13 @@ export function sameLineSet(a: string[], b: string[]): boolean {
 
 // ---------------------------------------------------------------- 文件类型
 
-/** 判断文件类型 */
+/**
+ * 按真实文件名选择冲突策略，识别某种语言不会授予自动合并能力。
+ * @param path 单个文件名或路径，仅作为数据查询固定注册表。
+ * @returns 既有专用类型、保守 code/text，或未知 other。
+ * @throws 非法文件名由语言注册表拒绝。
+ * @remarks Java 对照：策略枚举选择器；Java 声明检查只匹配 .java。
+ */
 export function fileTypeOf(path: string): FileType {
   const p = path.replace(/\\/g, "/");
   const base = p.split("/").pop() ?? "";
@@ -112,13 +119,15 @@ export function fileTypeOf(path: string): FileType {
   if (low.endsWith(".sql")) return "sql";
   if (low.endsWith(".yml") || low.endsWith(".yaml")) return "yml";
   if (low === ".gitignore" || low === ".gitattributes") return "gitignore";
-  if (low.endsWith(".sh") || low.endsWith(".cmd") || low.endsWith(".bat")) return "script";
+  if (/\.(sh|bash|zsh|cmd|bat|ps1|psm1|psd1)$/.test(low)) return "script";
   if (low.endsWith(".properties")) {
     // i18n 资源包 vs 普通配置
     if (/messages?|i18n|locale|_zh|_en|lang/.test(low) || /\/i18n\//.test(p)) return "i18n";
     return "properties";
   }
-  return "other";
+  const language = identifyFileLanguage(path);
+  if (!language.recognized && !language.ambiguous) return "other";
+  return ["xml", "json", "yaml", "toml", "ini", "markdown", "rst", "text", "properties", "dockerfile", "makefile"].includes(language.id) ? "text" : "code";
 }
 
 /**
@@ -135,7 +144,7 @@ export function isUnordered(ft: FileType): boolean {
 
 /** 绝不能自动处理的文件类型 */
 export function isNeverAuto(ft: FileType): boolean {
-  return ft === "pom" || ft === "yml" || ft === "sql" || ft === "script";
+  return ft === "pom" || ft === "yml" || ft === "sql" || ft === "script" || ft === "code" || ft === "text";
 }
 
 // ---------------------------------------------------------------- 分类
@@ -239,6 +248,7 @@ export function classifyConflict(sides: ConflictSides): ConflictClassification {
     layer,
     reason,
     fileType: ft,
+    language: identifyFileLanguage(sides.file),
     hasDeletion,
     remoteAdded,
     localAdded,
@@ -257,6 +267,10 @@ export function classifyConflict(sides: ConflictSides): ConflictClassification {
 
   // ---- 绝不能自动的类型：直接跳人工，但仍给出信息
   if (isNeverAuto(ft)) {
+    if (ft === "code" || ft === "text") {
+      const capability = fileLanguageCapabilities(sides.file);
+      return mk("D-semantic", 5, `${capability.language.name} 保留通用文本与Git证据；缺少已验收的冲突结构检查，仅供人工处理`);
+    }
     const why =
       ft === "pom" ? "pom.xml 依赖顺序敏感"
       : ft === "yml" ? "yml 配置语义敏感（顺序/缩进影响行为）"

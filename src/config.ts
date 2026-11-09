@@ -8,6 +8,7 @@ import * as path from "node:path";
 import type { Config } from "./types";
 import { defaultSwitches, type SwitchConfig } from "./switches";
 import { parseVerifyConfig } from "./resolve/verify";
+import { parseAiConfig } from "./ai/client";
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -91,7 +92,8 @@ export function loadConfigFromFile(file: string): Config {
   const resolvePath = (value: string): string => norm(path.resolve(base, value));
   const repoRoot = resolvePath(requireString(o, "repoRoot", "config"));
   const gitExe = executable(requireString(o, "gitExe", "config"), base);
-  const piExe = executable(requireString(o, "piExe", "config"), base);
+  const ai = o.ai === undefined ? undefined : parseAiConfig(o.ai);
+  const piExe = typeof o.piExe === "string" && o.piExe.trim() ? executable(o.piExe, base) : "";
 
   if (!fs.existsSync(repoRoot)) {
     throw new ConfigError(`repoRoot 不存在: ${repoRoot}`);
@@ -100,7 +102,7 @@ export function loadConfigFromFile(file: string): Config {
     throw new ConfigError(`gitExe 不存在: ${gitExe}`);
   }
   // piExe 在 P1 不使用，缺失只告警不致命（避免 P1 因环境问题跑不起来）
-  if (!fs.existsSync(piExe)) {
+  if (!ai && piExe && !fs.existsSync(piExe)) {
     console.warn(`[WARN] piExe 不存在（P1 不使用，仅提示）: ${piExe}`);
   }
 
@@ -144,6 +146,7 @@ export function loadConfigFromFile(file: string): Config {
     gitExe,
     gitTimeoutMs: typeof o["gitTimeoutMs"] === "number" ? o["gitTimeoutMs"] : 300_000,
     piExe,
+    ...(ai ? { ai } : {}),
     aiTimeoutMs: typeof o["aiTimeoutMs"] === "number" ? o["aiTimeoutMs"] : 180_000,
     model: {
       provider: typeof modelRaw["provider"] === "string" ? modelRaw["provider"] : "YOUR_PROVIDER",

@@ -10,6 +10,22 @@
   "maxDiffChars": 12000,
   "contextChars": 100000,
   "maxReadFiles": 20,
+  "rag": {
+    "maxChunks": 2000,
+    "maxIndexChunks": 20000,
+    "memory": { "enabled": false, "maxEntries": 2000, "minSimilarity": 0.35 }
+  },
+  "graph": {
+    "enabled": true,
+    "maxFiles": 2000,
+    "maxNodes": 20000,
+    "maxEdges": 50000,
+    "expansionDepth": 1,
+    "expansionLimit": 8
+  },
+  "services": [],
+  "knowledgeServices": [],
+  "maxRepairAttempts": 0,
   "exclude": [],
   "validation": {}
 }

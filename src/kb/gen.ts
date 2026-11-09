@@ -20,7 +20,7 @@
  */
 
 import * as fs from "node:fs";
-import { run } from "../exec";
+import { runLegacyModel, type AiConfig } from "../ai/client";
 import type { Logger } from "../logger";
 import type { SwitchGuard } from "../switches";
 import type { KbSearch, SearchHit } from "./search";
@@ -32,6 +32,7 @@ import type { KbCommit } from "./extract";
 export interface GenOptions {
   guard: SwitchGuard;
   piExe: string;
+  ai?: AiConfig;
   timeoutMs: number;
   model: { provider: string; id: string; thinking?: string };
   repoRoot: string;
@@ -423,7 +424,6 @@ export async function generateCode(
 
   const sw = opts.guard.canUseAiTools();
   if (!sw.allowed) return fail(`AI 未启用（${sw.reason}）`);
-  if (!fs.existsSync(opts.piExe)) return fail(`pi 不存在: ${opts.piExe}`);
 
   // 1) 检索相似需求
   const hits = search.search(requirement, 8);
@@ -454,15 +454,12 @@ export async function generateCode(
     kbDir: opts.kbDir ?? "kb",
     inferenceText: renderInference(inference),
   });
-  const modelArg = `${opts.model.provider}/${opts.model.id}`;
+
   logger.info(`[gen] 提示词 ${prompt.length} 字符`);
 
   let stdout = "";
   try {
-    const r = await run(opts.piExe, ["-p", "--no-tools", "--no-session", "--model", modelArg], {
-      timeoutMs: opts.timeoutMs,
-      stdin: prompt,
-    });
+    const r = await runLegacyModel(opts, prompt);
     if (r.timedOut) return fail(`AI 超时（${opts.timeoutMs}ms）`, hits);
     if (r.code !== 0) return fail(`AI 退出码 ${r.code}`, hits);
     stdout = r.stdout;

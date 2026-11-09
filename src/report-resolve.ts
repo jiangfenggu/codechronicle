@@ -168,6 +168,10 @@ export function renderResolveReport(
               `| 5 Java 声明完整 | ${f.gates.g5Ast.pass ? "✅" : "❌"} | ${f.gates.g5Ast.detail} |`,
             );
           }
+          if (f.gates.g5Language) {
+            const language = f.gates.g5Language;
+            L.push(`| 语言能力 | ${language.language.name} | ${language.providerId ?? "未提供声明解析"} / ${language.status} |`);
+          }
         }
         L.push("");
       }

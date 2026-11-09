@@ -3,12 +3,7 @@
   "repoRoot": "../repositories",
   "gitExe": "git",
   "gitTimeoutMs": 300000,
-  "piExe": "pi",
   "aiTimeoutMs": 180000,
-  "model": {
-    "provider": "YOUR_PROVIDER",
-    "id": "YOUR_MODEL"
-  },
   "switches": {
     "master": false,
     "pull": {

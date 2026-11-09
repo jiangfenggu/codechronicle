@@ -1,218 +1,130 @@
-# Gitpull
+# CodeChronicle
 
-**English** · [简体中文](README.zh-CN.md)
+**Understand a codebase with evidence. Keep project memory reviewable.**
 
-Build a local knowledge base from source code and Git history, then turn requirements
-into code changes you can inspect before applying.
+[简体中文](README.zh-CN.md) · [Quick start](docs/public/getting-started.md) · [Architecture](docs/public/architecture.md) · [Validation](docs/public/validation.md) · [MIT license](LICENSE)
 
-Gitpull combines a current-source baseline with historical evidence. It works with a
-single repository, a directory containing multiple repositories, or a source directory
-without Git history. AI-assisted commands use a model adapter that you configure.
+CodeChronicle turns source code and Git history into a local knowledge base and graph
+workbench. Follow a relationship back to both source locations, review knowledge before
+it becomes reusable memory, and inspect AI-generated changes before applying them.
 
-## Capabilities
+Indexing and graph browsing work without an LLM. Connect a model when you need answers,
+knowledge extraction, or code proposals; embedding is separately optional.
 
-| Capability | Behavior |
+![Graph exploration with language filters, possible-dispatch edges and source evidence](docs/public/images/graph-explorer.png)
+
+*Actual workbench, using a synthetic Python fixture. The current UI and npm package retain the original `gitpull` name.*
+
+## What you can do
+
+| Task | What the project provides |
 | --- | --- |
-| Source indexing | Reads UTF-8 source, configuration, and documentation across languages; unknown extensions are indexed as text. |
-| History indexing | Incrementally records commit relationships, messages, file changes, renames, and bounded diffs. |
-| Knowledge documents | Produces a deterministic overview and an optional AI explanation with evidence references. |
-| Project questions | Retrieves relevant files and lets the model request additional source ranges before answering. |
-| Requirement implementation | Analyzes a requirement, reads supporting code, and proposes exact edits in a separate workspace. |
-| Review artifacts | Saves patches, edit rationale, baseline hashes, and configured validation results. |
+| Learn an unfamiliar repository | Incremental source/Git indexing, BM25 retrieval, explicit coverage gaps and file/commit evidence |
+| Trace code relationships | JS/TS static graphs; bounded Java, Python and Go semantic providers; language, resolution and direction filters |
+| Understand service boundaries | OpenAPI/Proto declarations, supported Spring Web/OpenFeign and Spring Kafka associations, saved contract snapshots and differences |
+| Keep useful project knowledge | Versioned knowledge and experience ledgers, human review, source/scenario eligibility, terminology and evolution records |
+| Make reviewable changes | Model-assisted proposals in separate workspaces, patches, validation outcomes and evidence; no automatic merge |
+| Operate local project memory | Authenticated workbench, request receipts and cancellation, consistent output backups, reviewed cache maintenance and explicit recovery |
+| Evaluate retrieval | Sealed datasets, native read-only bindings, separate gold scoring, lexical/cold/hot/rebuilt embedding controls and request budgets |
 
-The project workflow does not modify the source workspace, fetch remote changes, push
-commits, or apply generated patches automatically. Code generation produces review
-artifacts rather than an automatic merge.
+## Try it without a model
 
-## Requirements
+Requires **Node.js 22.13+** and **Git**. The current acceptance environment is Windows x64;
+other operating systems have not received the same end-to-end validation.
 
-- Node.js **22 or newer** and npm.
-- Git available on `PATH`, or an executable path configured with `gitExe`.
-- For `explain`, `ask`, and `develop`: a configured text-model command.
-
-`index` does not require a model, API key, or Git commits. Integration tests have been
-exercised on Windows; other operating systems need validation in your environment.
-Some legacy commands and generated messages currently use Chinese.
-
-## Quick start
-
-Clone this repository, then run:
-
-```sh
+```bash
+git clone https://github.com/jiangfenggu/codechronicle.git
+cd codechronicle
 npm ci
 npm run build
-npm run project -- index --root ../my-project --output ../my-project-knowledge
+
+# Replace the source path. Keep output outside the source tree.
+node dist/project/cli.js index --root ../my-project --output ../my-project-knowledge
+node dist/project/cli.js language-inspect --root ../my-project --output ../my-project-knowledge
+node dist/project/cli.js graph --root ../my-project --output ../my-project-knowledge
 ```
 
-Replace the example directories with your own paths. The output directory must be
-separate from the source directory: neither directory may contain the other.
+The output contains the current index, source snapshots, Git evidence and graph artifacts.
+The commands do not run the target project's code. The first graph uses the JS/TS provider;
+deep Java/Python/Go analysis requires explicit configuration and prepared tools.
 
-The command creates `knowledge.md`, `index.json`, and `omissions.json` in the output
-directory. Missing history is reported explicitly; it does not prevent source indexing.
+For the browser workbench, copy [the Web example](project.config.web.example.json) to
+`project.config.json`, set your source/output directories and `web.enabled` to `true`,
+then set a local access token and run `serve`. The [step-by-step guide](docs/public/getting-started.md)
+includes PowerShell and shell commands, model setup, and backup/recovery.
 
-## Configuration
+## Why the boundaries matter
 
-Copy [project.config.example.json](project.config.example.json) to
-`project.config.json` and edit it for your environment. Local configuration is ignored by Git.
+- **Evidence has a version.** Source references include file hashes and line ranges;
+  Git evidence uses complete commit IDs. A stale reference remains visible as a gap.
+- **Retrieval cannot approve memory.** Semantic ranking operates on eligible entries.
+  Model output first becomes a candidate; human review is a separate operation.
+- **A graph is not a runtime trace.** Syntax references, static bindings and possible
+  dispatch stay distinct. Unknown targets and dependency gaps are reported.
+- **A timeout is not proof of rollback.** Write operations retain intent and receipts;
+  inspection does not silently replay an uncertain request.
+- **Queries remain queries.** Workbench GET routes do not rebuild indexes, invoke
+  models, open SQLite for maintenance, or execute target-project commands.
 
-```json
-{
-  "root": "../my-project",
-  "output": "../my-project-knowledge",
-  "gitExe": "git",
-  "validation": {}
-}
-```
+The [architecture guide](docs/public/architecture.md) connects these decisions to the
+implementation. It covers retrieval, memory eligibility, tool validation, snapshots,
+write-operation records and recovery.
 
-Paths in a configuration file are relative to that file. Paths passed through CLI flags
-are relative to the working directory. Use either `--config` or the `--root`/`--output`
-pair; do not combine them.
+## Validation, with limits
 
-### Connect a model
+The November 2026 implementation checkpoint passed **1,391 of 1,392 automated tests**,
+with **zero failures** and one Windows file-symlink permission skip. It also passed
+124 focused checks and 24 browser flows. These are recorded local acceptance results,
+not a claim that hosted CI is configured or every platform is supported.
 
-Add an `ai` object to your **local** configuration. The adapter must read its prompt
-from standard input, return only the model response on standard output, and exit with
-a nonzero code on failure.
+Two real working repositories, containing **611 and 633 indexed text files**, were used
+to check indexing, source references, the workbench, and backup/restore. Across ten
+predefined engineering lookup tasks, expected files appeared in the top ten candidates
+for 10/10 tasks, in default context for 9/10, and after explicit candidate reads for 10/10.
+The checks verified 362 source excerpts against their hashes and line ranges.
 
-For example, with a separately installed Pi CLI:
+These tasks included useful symbol names and used developer-defined references. They
+are engineering acceptance checks, **not an independent benchmark of general question
+answering**. Real model/embedding quality remains unmeasured. Private repository contents,
+local paths, credentials and raw acceptance artifacts are excluded from this repository.
+See [validation and reproduction](docs/public/validation.md).
 
-```json
-{
-  "ai": {
-    "command": "pi",
-    "args": ["-p", "--no-tools", "--no-session", "--model", "YOUR_PROVIDER/YOUR_MODEL"],
-    "timeoutMs": 180000
-  }
-}
-```
+## Current scope
 
-Use `pi.cmd` on Windows when installed as a batch wrapper. Alternatively, provide a
-native executable or `node` with your adapter script. Gitpull does not include or select
-a model provider.
+This is a **single-operator local tool**. Team ACLs, permanent purge, online database
+maintenance and fully resolved external language dependencies are not complete.
+Source inspection is not an operating-system sandbox. Commands that use a configured
+model may send selected material to that provider; local indexing does not require one.
 
-Configure credentials through the adapter's credential store or environment variables.
-Do not put API keys in committed files or command arguments. The adapter is a trusted
-local process: disable its file and command tools. A separate working directory is not
-an operating-system sandbox.
-
-### Configure validation
-
-Validation commands run in the generated workspace. For a single repository, use the
-repository ID `root`; for multiple repositories, use their directory names.
-
-```json
-{
-  "validation": {
-    "root": [
-      { "command": "node", "args": ["--test"], "timeoutMs": 120000 }
-    ]
-  }
-}
-```
-
-Each command has an executable and an argument array. Configure build and test commands
-appropriate to your project. Dependencies are not installed automatically. Do not
-configure deployment or publishing commands as validation.
-
-## Commands
-
-```sh
-# Build or update the source and history index without calling a model.
-npm run project -- index --config project.config.json
-
-# Generate an AI explanation of the project and its available history.
-npm run project -- explain --config project.config.json
-
-# Ask about the current implementation.
-npm run project -- ask --config project.config.json --question "How does startup work?"
-
-# Produce reviewable code changes.
-npm run project -- develop --config project.config.json --requirement "Add filtering and tests"
-
-# Read a longer requirement from a UTF-8 file.
-npm run project -- develop --config project.config.json --requirement-file request.txt
-
-npm run project -- --help
-```
-
-Commands refresh the source baseline and advance history indexing. Blocking ambiguities
-produce clarification questions rather than speculative edits.
-
-## Review output
-
-```text
-output/
-  index.json            Source baseline and historical evidence
-  knowledge.md          Deterministic structure and history overview
-  understanding.md      AI explanation, generated by explain
-  omissions.json        Omitted files and their reasons
-  curated.md            Optional notes maintained by you
-  answer.md             Most recent answer
-  reviews/<run>/
-    plan.json           Analysis and additional read requests
-    proposal.json       Exact edits and evidence references
-    manifest.json       Status, baseline hashes, and validation results
-    review.md           Review summary
-    workspace/          Separate source copies
-    patches/            Per-repository Git patches
-```
-
-Patches are relative to the files captured for that run, including uncommitted changes.
-They are not necessarily relative to a remote branch. Review the baseline and diff before
-applying a patch yourself.
-
-| Status | Meaning |
+| Capability | Support boundary |
 | --- | --- |
-| `ready-for-review` | Changes were produced and configured validation succeeded; human review is still required. |
-| `unverified` | At least one affected repository has no configured validation. |
-| `validation-failed` | Validation failed, was inconclusive, or altered files outside the saved patch. |
-| `needs-clarification` | The requirement needs additional information. |
-| `failed` | Processing, evidence, path, edit, or source-baseline checks failed. |
+| Git and text evidence | Language-neutral pipeline, including unknown languages |
+| JS/TS | Static relationships from indexed files; dynamic/runtime behavior remains uncertain |
+| Java / Python / Go | Explicit fixed helpers with partial coverage; language and dependency limits are reported |
+| Contracts | Supported declaration/framework subsets; no claim of runtime or full payload compatibility |
+| AI answers and proposals | Require your model, permitted data scope and real validation commands |
+| Backup | Native knowledge/output state; source repositories need their own backup |
 
-Exit codes are `0` for completion, `1` for a review or clarification outcome, and `2`
-for configuration or execution errors. For `develop`, only `ready-for-review` returns `0`.
+## Read the code or contribute
 
-## Scope and limits
+The implementation uses **TypeScript, React, SQLite, the TypeScript compiler API, JDK
+compiler trees, Python AST and Go parser/types**. Chinese core comments explain the
+TypeScript and Agent boundaries, often using Java analogies.
 
-- Text indexing and editing do **not** imply complete syntax or semantic support for
-  every language. Symbols and imports are heuristic hints.
-- Discovery accepts a single root or Git repositories one directory level below it.
-  Parent-level loose files are not indexed in multi-repository mode.
-- History is bounded by `historyBatch`, `maxHistory`, and `maxDiffChars`. Shallow clones
-  and incomplete backfills are not labeled complete. Repeated indexing advances backfill.
-- AI context is bounded. Explanations do not prove that every file or business rule has
-  been understood; commit messages do not establish an author's unstated intent.
-- Workspaces contain indexed UTF-8 files, not dependencies, binary assets, excluded
-  files, or the source repository's `.git` directory.
-- Validation confirms only what configured commands check. Generated code and
-  explanations still require review. Re-run `explain` to refresh an AI document.
+- [Getting started](docs/public/getting-started.md): CLI, Web, models, language tools and maintenance.
+- [Architecture and code map](docs/public/architecture.md): design decisions and source entry points.
+- [TypeScript & Agent learning path / 中文](docs/public/learning.zh-CN.md): learn from real modules and failure cases.
+- [Contributing](CONTRIBUTING.md): environment, focused checks and full regression prerequisites.
+- [Security](SECURITY.md): data boundaries and reporting guidance.
 
-The example configuration lists indexing and context budgets. Inspect `omissions.json`
-and `history.<repository>.complete` in `index.json` to assess coverage.
+Useful contributions include reproducible parser gaps, sanitized regression fixtures,
+documentation improvements and platform testing. An issue is most useful when it includes
+a minimal repository example, tool versions, expected behavior and actual coverage output.
 
-## Privacy and local data
+If this helps you understand a repository or build a more reviewable coding workflow,
+a star helps other developers find it.
 
-Local model settings, credentials, generated knowledge, review artifacts, internal
-notes, and machine-specific scripts are excluded from version control. This repository
-contains generic examples rather than a maintainer's working configuration.
+## License
 
-Selected source and history are passed to your model adapter. A cloud adapter sends
-that material to its provider; configure a local adapter when local processing is
-required. Filename exclusions do not guarantee that source files contain no secrets:
-inspect the target project and configure `exclude` before indexing.
-
-## Development
-
-```sh
-npm run typecheck
-npm run test:all
-npm run test:project
-```
-
-Tests use temporary Git repositories and injected model responses to check indexing,
-history, editing, and isolation. They do not establish the accuracy of a live model.
-
-The older multi-repository pull and conflict workflow remains available through
-`dist/main.js` and [config.example.json](config.example.json). It is separate, retains
-Java-oriented assumptions, and needs independent evaluation before enabling writes to
-source workspaces.
+[MIT](LICENSE). Third-party dependencies retain their own licenses; see
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

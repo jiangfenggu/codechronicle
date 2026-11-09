@@ -1,0 +1,13 @@
+{
+  "root": "../my-project",
+  "output": "../my-project-knowledge",
+  "storageMaintenance": {
+    "enabled": false,
+    "allowSqliteMaintenance": false,
+    "allowSqliteCompaction": false,
+    "allowPurge": false,
+    "maxDatabaseBytes": 2048000000,
+    "minFreeBytes": 32000000,
+    "maxPlanBytes": 1000000
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "root": "../your-source-project",
+  "output": "../your-knowledge-output",
+  "memoryEvolution": {
+    "enabled": true,
+    "allowGeneration": true,
+    "maintenanceGeneration": { "modelId": "maintenance" },
+    "onIndexedCommit": true,
+    "commitTrigger": {
+      "targets": [{ "repository": "root", "targetRef": "refs/heads/main" }],
+      "maxCommits": 100,
+      "maxDiffChars": 12000,
+      "maxDraftBytes": 4000000,
+      "maxComparisonBytes": 8000000
+    }
+  },
+  "models": {
+    "maintenance": {
+      "type": "chat-completions",
+      "baseUrl": "http://127.0.0.1:8080/v1",
+      "model": "configure-your-model",
+      "apiKeyEnv": "PROJECT_MAINTENANCE_MODEL_KEY",
+      "maxTokens": 4096,
+      "maxRetries": 0,
+      "timeoutMs": 60000
+    }
+  }
+}

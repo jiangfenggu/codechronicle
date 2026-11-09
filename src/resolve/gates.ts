@@ -20,8 +20,8 @@
  */
 
 import type { Confidence, ConflictClassification, GateResults } from "../types";
-import { addedLines, normLine, splitLines } from "./classify";
-import { gateAstDeclarations } from "./ast";
+import { addedLines, fileTypeOf, normLine, splitLines } from "./classify";
+import { inspectConflictLanguage } from "../languages/conflict-providers";
 
 // ---------------------------------------------------------------- 门禁 1
 
@@ -209,7 +209,7 @@ export function gate3Structure(
   //   原实现只数「左括号个数 == 右括号个数」，
   //   而 `}}`（多余闭合）与 `{}`（正常）计数完全相同 → 漏拦。
   //   修复：改为真正的栈式配对检查。
-  const ft = classification.fileType;
+  const ft = fileTypeOf(classification.file);
   if (ft === "java" || ft === "xml") {
     const deep = checkBracketPairing(merged);
     checks.push({ name: "括号配对", pass: deep.pass, detail: deep.detail });
@@ -392,7 +392,17 @@ export function gate4Confidence(c: Confidence | null): { pass: boolean; value: C
 
 // ---------------------------------------------------------------- 汇总
 
-/** 依次跑四道门禁，任一不过则整体不过 */
+/**
+ * 汇总通用门禁与真实文件适用的声明检查，语义缺口保持人工处理。
+ * @param classification 冲突类型及真实文件名，自报 fileType/language 不授予提供器能力。
+ * @param sides 本次三份有界来源正文。
+ * @param merged 候选合并正文。
+ * @param confidence 通用置信度门禁输入。
+ * @param opts 双方改动保留策略。
+ * @returns 通用检查、语言提供器结果及是否通过；Java 保留兼容 g5Ast。
+ * @throws 文本超限或提供器契约错误时拒绝。
+ * @remarks Java 对照：应用服务组合多个策略，未实现语言检查不会变为验证成功。
+ */
 export function runAllGates(
   classification: ConflictClassification,
   sides: { base: string; remote: string; local: string },
@@ -405,12 +415,11 @@ export function runAllGates(
   const g3 = gate3Structure(classification, sides.remote, sides.local, merged);
   const g4 = gate4Confidence(confidence);
 
-  // 门禁 5（可选）：Java 声明级校验。
-  // 只在 .java 上做，因为其它语言的声明提取不可靠，宁可不开也不误拦。
-  const isJava = classification.fileType === "java";
-  const g5 = isJava
-    ? gateAstDeclarations(sides.base, sides.remote, sides.local, merged)
-    : null;
+  // 按真实文件选择声明提供器；缺少提供器的源码只保留通用检查，不授予自动合并。
+  const language = inspectConflictLanguage(classification.file, sides, merged);
+  const g5 = language.checks;
+  const fileType = fileTypeOf(classification.file);
+  const languageAllows = !["code", "text", "other"].includes(fileType) || language.status === "checked";
 
   return {
     g1NoMarkers: g1,
@@ -418,6 +427,7 @@ export function runAllGates(
     g3Structure: g3,
     g4Confidence: g4,
     ...(g5 ? { g5Ast: { pass: g5.pass, detail: g5.detail, missing: g5.missing } } : {}),
-    pass: g1.pass && g2.pass && g3.pass && g4.pass && (g5 === null || g5.pass),
+    g5Language: language,
+    pass: g1.pass && g2.pass && g3.pass && g4.pass && (g5 === null || g5.pass) && languageAllows,
   };
 }

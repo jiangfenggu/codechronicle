@@ -2,27 +2,71 @@
   "name": "gitpull",
   "version": "0.1.0",
   "private": true,
-  "description": "Local project knowledge, Git history analysis, and reviewable AI code changes.",
+  "description": "CodeChronicle: source-grounded code knowledge, reviewed memory, and a local graph workbench.",
+  "license": "MIT",
   "main": "dist/main.js",
   "bin": {
-    "project-knowledge": "dist/project/cli.js"
+    "project-knowledge": "dist/project/cli.js",
+    "memory-evaluate": "dist/project/memory-evaluation-cli.js",
+    "memory-benchmark": "dist/project/memory-benchmark-cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "npm run build:server && npm run build:web",
+    "build:parser-go": "tsc -p tsconfig.json && node dist/project/go-tools.js",
+    "build:parser-java": "tsc -p tsconfig.json && node dist/project/semantic-tools.js",
+    "test:semantic": "tsc -p tsconfig.json && node --test dist/project/semantic.test.js dist/project/semantic-python.test.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
     "test": "tsc -p tsconfig.json && node --test dist/selftest.js",
     "dry-run": "node dist/main.js --mode=dry-run",
     "apply": "node dist/main.js --mode=apply",
-    "test:all": "tsc -p tsconfig.json && node --test dist/selftest.js dist/switches.test.js dist/resolve/gates.test.js dist/resolve/ai.test.js dist/resolve/ast.test.js dist/kb/ask.test.js dist/kb/audit.test.js dist/kb/importance.test.js dist/kb/knowledge.test.js dist/kb/reason.test.js dist/lab/lab.test.js dist/project/*.test.js",
+    "test:all": "npm run build && node --test --test-concurrency=2 dist/selftest.js dist/switches.test.js dist/resolve/gates.test.js dist/resolve/ai.test.js dist/resolve/ast.test.js dist/kb/ask.test.js dist/kb/audit.test.js dist/kb/importance.test.js dist/kb/knowledge.test.js dist/kb/reason.test.js dist/lab/lab.test.js dist/project/*.test.js",
     "ask": "node dist/main.js",
     "project": "node dist/project/cli.js",
-    "test:project": "tsc -p tsconfig.json && node --test dist/project/*.test.js"
+    "evaluate": "node dist/project/evaluate.js",
+    "evaluate:memory": "node dist/project/memory-evaluation-cli.js",
+    "benchmark:memory": "node dist/project/memory-benchmark-cli.js",
+    "test:project": "npm run build && node --test --test-concurrency=2 dist/project/*.test.js",
+    "build:server": "tsc -p tsconfig.json",
+    "build:web": "tsc -p web/tsconfig.json --noEmit && node scripts/build-web.mjs",
+    "test:web": "node scripts/test-web.cjs",
+    "test:web-jobs": "node scripts/test-web-jobs.cjs",
+    "test:web-review": "node scripts/test-web-review.cjs",
+    "test:web-memory-v3": "node scripts/test-web-memory-v3.cjs",
+    "test:web-generated-candidate": "node scripts/test-web-generated-candidate.cjs",
+    "test:web-workflow": "node scripts/test-web-workflow.cjs",
+    "test:web-candidate-commands": "node scripts/test-web-candidate-commands.cjs",
+    "test:web-generation-jobs": "node scripts/test-web-generation-jobs.cjs",
+    "test:web-maintenance": "node scripts/test-web-maintenance.cjs",
+    "test:web-cache": "node scripts/test-web-cache.cjs",
+    "test:web-evolution": "node scripts/test-web-evolution.cjs",
+    "test:web-evolution-governance": "node scripts/test-web-evolution-governance.cjs",
+    "test:web-relations": "node scripts/test-web-relations.cjs",
+    "test:web-terms": "node scripts/test-web-terms.cjs",
+    "test:web-term-review": "node scripts/test-web-term-review.cjs",
+    "test:web-semantic-memory": "node scripts/test-web-semantic-memory.cjs",
+    "test:web-commit-triggers": "node scripts/test-web-commit-triggers.cjs",
+    "test:web-contract-messages": "node scripts/test-web-contract-messages.cjs",
+    "test:contract-messages": "npm run build:parser-java && node --test --test-concurrency=2 dist/project/contract-message-facts.test.js dist/project/contract-message-match.test.js dist/project/contract-message-native.test.js",
+    "test:storage-compaction": "npm run build:server && node --test --test-concurrency=2 dist/project/sqlite-compaction.test.js dist/project/storage-compaction.test.js",
+    "test:storage-namespaces": "npm run build:server && node --test --test-concurrency=2 dist/project/vector-namespace-inventory.test.js dist/project/namespace-retirement.test.js dist/project/vector-store.test.js",
+    "test:web-storage": "node scripts/test-web-storage.cjs",
+    "test:web-graph-exploration": "node scripts/test-web-graph-exploration.cjs"
+  },
+  "dependencies": {
+    "protobufjs": "8.8.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "^5.7.2",
+    "undici": "^6.29.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
-    "typescript": "^5.7.2"
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "playwright": "1.65.0",
+    "vite": "8.3.6"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   }
 }

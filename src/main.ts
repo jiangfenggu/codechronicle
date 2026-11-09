@@ -203,6 +203,7 @@ async function main(): Promise<number> {
     const result = await askKb(askQuery, search, {
       guard,
       piExe: config.piExe,
+      ai: config.ai,
       timeoutMs: config.aiTimeoutMs,
       model: config.model,
       repoRoot: config.repoRoot,
@@ -252,6 +253,7 @@ async function main(): Promise<number> {
     const result = await generateCode(genArg, search, {
       guard,
       piExe: config.piExe,
+      ai: config.ai,
       timeoutMs: config.aiTimeoutMs,
       model: config.model,
       repoRoot: config.repoRoot,
@@ -324,6 +326,7 @@ async function main(): Promise<number> {
       const a = await auditCommit(git, repoName, sha, {
         guard,
         piExe: config.piExe,
+        ai: config.ai,
         timeoutMs: config.aiTimeoutMs,
         model: config.model,
         repoRoot: config.repoRoot,
@@ -692,6 +695,7 @@ async function runApply(deps: ApplyDeps): Promise<number> {
       ai: {
         enabled: guard.canUseAi().allowed,
         piExe: config.piExe,
+        ai: config.ai,
         timeoutMs: config.aiTimeoutMs,
         model: config.model,
         promptTemplate: path.join(PROJECT_DIR, "prompts", "merge-conflict.md"),

@@ -1,0 +1,15 @@
+{
+  "root": "../my-project",
+  "output": "../my-project-knowledge",
+  "gitExe": "git",
+  "ai": {
+    "type": "chat-completions",
+    "baseUrl": "https://api.example.invalid/v1",
+    "model": "YOUR_MODEL",
+    "apiKeyEnv": "CODECHRONICLE_API_KEY",
+    "timeoutMs": 180000
+  },
+  "exclude": [],
+  "maxRepairAttempts": 0,
+  "validation": {}
+}

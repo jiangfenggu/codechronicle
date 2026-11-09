@@ -5,6 +5,12 @@ import { atomicWrite, hash, validateOutput, withProjectLock } from "./paths";
 import { scanProject } from "./scan";
 import { updateHistory } from "./history";
 import type { ProjectConfig, ProjectIndex } from "./types";
+import { assertLiveBaseline, fingerprint } from "./baseline";
+import { publishKnowledge } from "./knowledge";
+import { projectGraph, renderGraph } from "./graph";
+import { resolveSemanticGraph } from "./semantic-service";
+import { recordCommitEvents } from "./events";
+import { initializeProjectIdentity } from "./identity";
 
 export function evidenceIds(index: ProjectIndex): Set<string> {
   return new Set([...index.files.map((f) => `F:${f.id}`),
@@ -12,12 +18,45 @@ export function evidenceIds(index: ProjectIndex): Set<string> {
 }
 
 export function indexFingerprint(index: ProjectIndex): string {
-  return hash(JSON.stringify({ root: index.root, repos: index.repositories.map((r) => [r.id, r.head]),
-    files: index.files.map((f) => [f.id, f.hash]), history: Object.entries(index.history).map(([r, h]) => [r, h.entries.map((c) => c.sha)]) }));
+  return fingerprint(index);
+}
+
+/**
+ * 校验索引中可复用的正文/历史字段，不把磁盘 JSON 的类型断言当作真实性证明。
+ * @param value 未知缓存对象。
+ * @param root 固定源码根。
+ * @returns 类型谓词用于 TS 收窄；实时来源及仓库身份仍由调用方独立核验。
+ */
+export function reusableCache(value: unknown, root: string): value is ProjectIndex {
+  const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+  const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === "string");
+  if (!object(value) || value.version !== 1 || value.root !== root || !Array.isArray(value.files) ||
+    !object(value.history)) return false;
+  const ids = new Set<string>();
+  for (const f of value.files) {
+    if (!object(f) || typeof f.id !== "string" || ids.has(f.id) || typeof f.repo !== "string" ||
+      typeof f.path !== "string" || f.id !== `${f.repo}/${f.path}` || typeof f.hash !== "string" ||
+      typeof f.text !== "string" || typeof f.language !== "string" || typeof f.bytes !== "number" ||
+      !["code", "build", "doc", "config"].includes(String(f.kind)) || !Array.isArray(f.symbols) || !strings(f.imports) ||
+      !f.symbols.every((s: unknown) => object(s) && typeof s.name === "string" && Number.isInteger(s.line))) return false;
+    ids.add(f.id);
+  }
+  for (const h of Object.values(value.history)) {
+    if (!object(h) || !Array.isArray(h.entries) || typeof h.shallow !== "boolean") return false;
+    for (const e of h.entries) {
+      if (!object(e) || typeof e.sha !== "string" || !/^[a-f0-9]{40,64}$/.test(e.sha) || !strings(e.parents) ||
+        typeof e.date !== "string" || typeof e.subject !== "string" || typeof e.body !== "string" ||
+        typeof e.diff !== "string" || typeof e.truncated !== "boolean" || !Array.isArray(e.files) ||
+        !e.files.every((f: unknown) => object(f) && typeof f.path === "string" && typeof f.status === "string" &&
+          (f.previousPath === undefined || typeof f.previousPath === "string"))) return false;
+    }
+  }
+  return true;
 }
 
 export function renderKnowledge(index: ProjectIndex): string {
   const lines = ["# 项目知识库", "", `生成时间：${index.generatedAt}`, `源码根：${index.root}`, "",
+    `项目身份：${index.projectId ?? "旧版索引，重新索引可迁移"}`, "",
     "当前源码是实现基线；提交记录解释演进。以下结构事实由程序提取，业务动机不能仅凭代码证明。",
     "语言标签与声明/import 是轻量线索，不是完整 AST 或已解析调用图。未知语言仍可作为 UTF-8 文本索引。", "",
     "## 覆盖情况", "", `- 仓库/目录：${index.repositories.length}`,
@@ -62,17 +101,24 @@ export function renderKnowledge(index: ProjectIndex): string {
 }
 
 /** Only index.json is authoritative. Failed builds do not advance its history cursor. */
-export async function buildProjectIndex(cfg: ProjectConfig): Promise<ProjectIndex> {
+export async function buildProjectIndex(cfg: ProjectConfig, options: { commitTriggers?: boolean } = {}): Promise<ProjectIndex> {
   validateOutput(cfg.root, cfg.output);
-  return withProjectLock(cfg.output, async () => {
+  return withProjectLock(cfg.output, () => buildProjectIndexLocked(cfg, options));
+}
+
+/** Internal coordinator entry: the caller MUST hold this output's project lock. */
+export async function buildProjectIndexLocked(cfg: ProjectConfig, options: { commitTriggers?: boolean } = {}): Promise<ProjectIndex> {
+  validateOutput(cfg.root, cfg.output);
+    const projectId = initializeProjectIdentity(cfg);
     let old: ProjectIndex | undefined;
     try {
-      const parsed = JSON.parse(fs.readFileSync(path.join(cfg.output, "index.json"), "utf8")) as ProjectIndex;
-      if (parsed.version === 1 && parsed.root === cfg.root && Array.isArray(parsed.files)) old = parsed;
+      const parsed: unknown = JSON.parse(fs.readFileSync(path.join(cfg.output, "index.json"), "utf8"));
+      if (reusableCache(parsed, cfg.root)) old = parsed;
     } catch { /* Missing/corrupt cache is rebuilt from source. */ }
     const git = new Git(cfg.gitExe, 120000);
     const index = await scanProject(cfg, git, old);
-    index.historyPolicy = hash(JSON.stringify({ exclude: cfg.exclude, maxDiffChars: cfg.maxDiffChars }));
+    index.projectId = projectId;
+    index.historyPolicy = hash(JSON.stringify({ version: 2, exclude: cfg.exclude, maxDiffChars: cfg.maxDiffChars }));
     for (const repo of index.repositories) {
       index.history[repo.id] = await updateHistory(git, repo, cfg,
         old?.historyPolicy === index.historyPolicy ? old.history[repo.id] : undefined);
@@ -80,9 +126,23 @@ export async function buildProjectIndex(cfg: ProjectConfig): Promise<ProjectInde
         throw new Error(`${repo.id} HEAD 在索引期间变化，请重试`);
       }
     }
+    await assertLiveBaseline(index, cfg, git);
+    const graph = projectGraph(index, cfg);
+    if (cfg.semanticAnalysis?.enabled) {
+      // 异步助手只接收扫描所得文本；等待期间真实源码仍可能变化，发布前必须复核。
+      await resolveSemanticGraph(index, cfg, () => assertLiveBaseline(index, cfg, git), { retryIncomplete: true });
+    }
+    atomicWrite(path.join(cfg.output, "graph", "code-graph.mmd"), renderGraph(graph).mermaid);
     atomicWrite(path.join(cfg.output, "knowledge.md"), renderKnowledge(index));
     atomicWrite(path.join(cfg.output, "omissions.json"), JSON.stringify(index.omissions, null, 2));
     atomicWrite(path.join(cfg.output, "index.json"), JSON.stringify(index));
+    recordCommitEvents(index, cfg);
+    publishKnowledge(index, cfg);
+    if (options.commitTriggers && cfg.memoryEvolution?.onIndexedCommit) {
+      // 索引已发布；本地触发有独立失败回执，不把触发失败误报为索引失败。
+      const outcomes = await (await import("./commit-trigger")).processIndexedCommitsLocked(cfg);
+      for (const outcome of outcomes) if (["failed", "blocked", "interrupted"].includes(outcome.status))
+        process.stderr.write(`提交触发 ${outcome.repository}: ${outcome.status} (${outcome.reason ?? "unknown"})；索引已发布。\n`);
+    }
     return index;
-  });
 }

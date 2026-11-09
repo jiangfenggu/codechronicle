@@ -1,0 +1,22 @@
+{
+  "root": "../your-source-project",
+  "output": "../your-knowledge-output",
+  "semanticAnalysis": {
+    "enabled": true,
+    "providers": ["java", "python", "go"],
+    "strict": false,
+    "timeoutMs": 60000,
+    "maxInputBytes": 32000000,
+    "maxOutputBytes": 32000000,
+    "java": { "javaExe": "java", "languageLevel": "17" },
+    "python": { "pythonExe": "python", "languageVersion": "3.12", "sourceRoots": ["."] },
+    "go": {
+      "languageVersion": "1.23",
+      "goos": "windows",
+      "goarch": "amd64",
+      "tags": [],
+      "includeTests": false,
+      "moduleReplacements": []
+    }
+  }
+}

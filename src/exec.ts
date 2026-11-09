@@ -9,7 +9,9 @@
  */
 
 import { spawn } from "node:child_process";
+import * as path from "node:path";
 import type { ExecResult } from "./types";
+import { taskSignal } from "./cancellation";
 
 /** 预期的 git 退出码 */
 export const GIT_OK = 0;
@@ -20,10 +22,10 @@ export const GIT_FATAL = 128;
 
 export class ExecError extends Error {
   readonly result: ExecResult;
-  readonly reason: "spawn-failed" | "timeout" | "unexpected-exit-code" | "output-limit";
+  readonly reason: "spawn-failed" | "timeout" | "unexpected-exit-code" | "output-limit" | "invalid-encoding";
 
   constructor(
-    reason: "spawn-failed" | "timeout" | "unexpected-exit-code" | "output-limit",
+    reason: "spawn-failed" | "timeout" | "unexpected-exit-code" | "output-limit" | "invalid-encoding",
     message: string,
     result: ExecResult,
   ) {
@@ -35,10 +37,19 @@ export class ExecError extends Error {
 }
 
 export interface ExecOptions {
+  /** Per-child overrides; never change the parent process environment. */
+  env?: NodeJS.ProcessEnv;
+  /** Replacement is required for untrusted validation children. Default preserves legacy overrides. */
+  envMode?: "merge" | "replace";
+  signal?: AbortSignal;
   cwd?: string;
   timeoutMs?: number;
   /** 超过该字节数时截断保留（默认 8 MiB），避免单条输出打爆内存 */
   maxBuffer?: number;
+  /** stderr 可使用更小的独立字节预算；不传时沿用 maxBuffer，保持旧调用行为。 */
+  maxStderrBytes?: number;
+  /** 固定工具协议要求真实 UTF-8；非法字节不能被替换字符悄悄修复。普通命令默认兼容旧行为。 */
+  strictUtf8?: boolean;
   /**
    * 写入子进程 stdin 的内容（写完即关闭）。
    * 用途：把长提示词传给 AI，避免命令行长度限制与转义问题。
@@ -89,16 +100,25 @@ export function spawnTarget(
 export function run(cmd: string, args: string[], opts: ExecOptions = {}): Promise<ExecResult> {
   const timeoutMs = opts.timeoutMs ?? 300_000;
   const maxBuffer = opts.maxBuffer ?? DEFAULT_MAX_BUFFER;
+  const maxStderrBytes = opts.maxStderrBytes ?? maxBuffer;
+  if (![timeoutMs, maxBuffer, maxStderrBytes].every(value => Number.isSafeInteger(value) && value > 0)) {
+    return Promise.reject(new Error("进程超时与输出预算必须为正整数"));
+  }
   const started = Date.now();
   const target = spawnTarget(cmd, args);
+  const signal = opts.signal ?? taskSignal();
+  if (signal?.aborted) return Promise.reject(new Error("任务已取消"));
 
   return new Promise<ExecResult>((resolve, reject) => {
     let child;
     try {
       child = spawn(target.cmd, target.args, {
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        ...(opts.envMode === "replace" ? { env: opts.env ?? {} } : opts.env ? { env: { ...process.env, ...opts.env } } : {}),
         shell: false,
         windowsHide: true,
+        // A dedicated process group lets timeout cleanup include descendants on POSIX.
+        detached: process.platform !== "win32",
         ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
     } catch (err) {
@@ -117,25 +137,59 @@ export function run(cmd: string, args: string[], opts: ExecOptions = {}): Promis
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let timedOut = false;
+    let invalidEncoding = false;
     let settled = false;
+    let stopping = false;
+    let shutdownTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const stopProcess = (): void => {
+      if (stopping || settled) return;
+      stopping = true;
+      if (process.platform === "win32" && child.pid) {
+        const systemRoot = process.env["SystemRoot"];
+        const taskkill = systemRoot ? path.join(systemRoot, "System32", "taskkill.exe") : "taskkill.exe";
+        try {
+          const killer = spawn(taskkill, ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+          killer.once("error", () => { child.kill("SIGKILL"); });
+          killer.once("exit", () => { child.kill("SIGKILL"); });
+          killer.unref();
+        } catch { child.kill("SIGKILL"); }
+      } else if (child.pid) {
+        try { process.kill(-child.pid, "SIGKILL"); }
+        catch { child.kill("SIGKILL"); }
+      }
+      // Inherited pipe handles must not make the caller wait indefinitely, even
+      // when a descendant escaped the process group or cleanup was denied.
+      shutdownTimer = setTimeout(() => {
+        child.stdin?.destroy(); child.stdout?.destroy(); child.stderr?.destroy();
+        child.unref();
+        finish(-1);
+      }, 1500);
+    };
 
     const timer = setTimeout(() => {
       timedOut = true;
-      // Windows 下 SIGKILL 由 libuv 映射为 TerminateProcess
-      child.kill("SIGKILL");
+      stopProcess();
     }, timeoutMs);
+    const cancel = () => stopProcess();
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
 
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-
-    child.stdout?.on("data", (chunk: string) => {
-      stdoutBytes += Buffer.byteLength(chunk, "utf8");
-      if (stdoutBytes <= maxBuffer) stdoutChunks.push(chunk);
-    });
-    child.stderr?.on("data", (chunk: string) => {
-      stderrBytes += Buffer.byteLength(chunk, "utf8");
-      if (stderrBytes <= maxBuffer) stderrChunks.push(chunk);
-    });
+    // 从 Buffer 计算实际字节；流式解码器保留跨 chunk 的中文/emoji 前缀，避免半个字符误报。
+    // ignoreBOM=true 表示保留 BOM 字符，让上层协议决定是否接受，而不是传输层偷偷移除。
+    const stdoutDecoder = new TextDecoder("utf-8", { fatal: opts.strictUtf8 === true, ignoreBOM: true });
+    const stderrDecoder = new TextDecoder("utf-8", { fatal: opts.strictUtf8 === true, ignoreBOM: true });
+    const collect = (chunk: Buffer, target: "stdout" | "stderr"): void => {
+      const decoder = target === "stdout" ? stdoutDecoder : stderrDecoder;
+      const chunks = target === "stdout" ? stdoutChunks : stderrChunks;
+      const bytes = target === "stdout" ? (stdoutBytes += chunk.length) : (stderrBytes += chunk.length);
+      const limit = target === "stdout" ? maxBuffer : maxStderrBytes;
+      if (bytes > limit) { stopProcess(); return; }
+      try { chunks.push(decoder.decode(chunk, { stream: true })); }
+      catch { invalidEncoding = true; stopProcess(); }
+    };
+    child.stdout?.on("data", (chunk: Buffer) => collect(chunk, "stdout"));
+    child.stderr?.on("data", (chunk: Buffer) => collect(chunk, "stderr"));
 
     // ---- 写入 stdin（若有）。写完后 end() 关闭，否则子进程可能一直等待
     if (opts.stdin !== undefined && child.stdin) {
@@ -156,6 +210,8 @@ export function run(cmd: string, args: string[], opts: ExecOptions = {}): Promis
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(shutdownTimer);
+      signal?.removeEventListener("abort", cancel);
       reject(
         new ExecError(
           "spawn-failed",
@@ -165,11 +221,22 @@ export function run(cmd: string, args: string[], opts: ExecOptions = {}): Promis
       );
     });
 
-    child.on("close", (code) => {
+    const finish = (code: number | null): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (stdoutBytes > maxBuffer || stderrBytes > maxBuffer) {
+      clearTimeout(shutdownTimer);
+      signal?.removeEventListener("abort", cancel);
+      if (signal?.aborted) { reject(new Error("任务已取消")); return; }
+      try {
+        stdoutChunks.push(stdoutDecoder.decode()); stderrChunks.push(stderrDecoder.decode());
+      } catch { invalidEncoding = true; }
+      if (invalidEncoding) {
+        reject(new ExecError("invalid-encoding", "固定工具返回了非 UTF-8 输出，拒绝使用替换后的文本",
+          { cmd, args, code: code ?? -1, stdout: "", stderr: "", ms: Date.now() - started, timedOut }));
+        return;
+      }
+      if (stdoutBytes > maxBuffer || stderrBytes > maxStderrBytes) {
         reject(new ExecError("output-limit", `命令输出超过 ${maxBuffer} 字节，拒绝使用不完整结果: ${cmd}`,
           { cmd, args, code: code ?? -1, stdout: stdoutChunks.join(""), stderr: stderrChunks.join(""),
             ms: Date.now() - started, timedOut }));
@@ -184,7 +251,8 @@ export function run(cmd: string, args: string[], opts: ExecOptions = {}): Promis
         ms: Date.now() - started,
         timedOut,
       });
-    });
+    };
+    child.on("close", finish);
   });
 }
 

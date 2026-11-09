@@ -1,0 +1,17 @@
+{
+  "root": "../my-project",
+  "output": "../my-project-knowledge",
+  "gitExe": "git",
+  "memoryGovernance": {
+    "scenario": {
+      "mode": "off",
+      "maxFacts": 128,
+      "maxEntries": 2000
+    }
+  },
+  "rag": {
+    "maxChunks": 2000,
+    "memory": { "enabled": false, "maxEntries": 2000, "minSimilarity": 0.35 }
+  },
+  "validation": {}
+}

@@ -1,0 +1,30 @@
+/** 术语只读浏览器验收。合成账本在浏览前准备，唯一漂移由测试明确注入，GET不会执行治理。 */
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const {chromium}=require('playwright'),{createWebFixture}=require('./web-fixture.cjs'),{hash}=require('../dist/project/paths');
+const {loadKnowledgeLedger,saveKnowledgeLedger}=require('../dist/project/domain-store');
+process.chdir(path.resolve(__dirname,'..'));fs.mkdirSync('.local',{recursive:true});
+const directory=fs.mkdtempSync(path.resolve('.local','web-terms-2026-11-07-')),report={kind:'synthetic-read-only-terms',directory,status:'running',steps:[],pageErrors:[],externalRequests:[]};
+const save=()=>fs.writeFileSync(path.join(directory,'result.json'),JSON.stringify(report,null,2)+'\n');
+const snapshot=root=>fs.readdirSync(root,{recursive:true,withFileTypes:true}).filter(r=>r.isFile()).map(r=>{const file=path.join(r.parentPath,r.name);return[path.relative(root,file),hash(fs.readFileSync(file)),fs.statSync(file).mtimeMs];}).sort();
+(async()=>{let fixture,browser,page,posts=0;try{
+ fixture=await createWebFixture({evolutionReady:true,termsReady:true});report.project=fixture.project;
+ browser=await chromium.launch({headless:true,...process.env.WEB_TEST_BROWSER?{executablePath:process.env.WEB_TEST_BROWSER}:{}});page=await(await browser.newContext({viewport:{width:1440,height:1050}})).newPage();
+ page.on('pageerror',e=>report.pageErrors.push(String(e)));page.on('request',r=>{if(!r.url().startsWith(fixture.origin)&&!r.url().startsWith('data:'))report.externalRequests.push(r.url());if(r.method()==='POST'&&r.url().includes('/commands/'))posts++;});
+ const ready=async()=>{await page.waitForLoadState('networkidle');await page.waitForFunction(()=>[...document.querySelectorAll('.query-status')].every(n=>!n.textContent.includes('正在读取')));assert.equal(await page.getByRole('alert').count(),0);};const step=async(name,action)=>{await action();report.steps.push({name,status:'passed'});save();};
+ await step('接受/驳回术语可读，完整出处与历史保留，页面无写入',async()=>{
+  await page.goto(fixture.origin+'/ui/');await page.getByLabel('本机访问令牌').fill(fixture.token);await page.getByRole('button',{name:'进入工作台 →'}).click();await page.getByRole('heading',{name:'从来源开始，理解项目。'}).waitFor();await ready();const before=snapshot(fixture.output);
+  await page.getByRole('link',{name:'术语与别名',exact:true}).click();await ready();assert.equal(await page.locator('tbody tr').count(),2);assert.ok((await page.locator('tbody').innerText()).includes('已接受'));assert.ok((await page.locator('tbody').innerText()).includes('已驳回'));await page.getByRole('button',{name:'查看术语出处'}).first().click();await page.getByRole('heading',{name:'原词与完整出处'}).waitFor();assert.ok((await page.locator('.detail-panel').innerText()).includes('UTF-16'));await page.getByLabel('术语 ID（查看历史）').fill(fixture.termFixture.termId);await page.getByRole('button',{name:'查询术语资料'}).click();await ready();assert.equal(await page.locator('tbody tr').count(),2);assert.ok((await page.locator('tbody').innerText()).includes('历史'));assert.deepEqual(snapshot(fixture.output),before);
+ });
+ await step('候选分页/原始字段与emoji位置核对，脚本作为原文不执行',async()=>{
+  const before=snapshot(fixture.output);await page.getByLabel('候选分析 ID').fill(fixture.termFixture.analysisId);await page.getByRole('button',{name:'查询术语资料'}).click();await ready();assert.equal(await page.locator('tbody tr').count(),20);await page.getByRole('button',{name:'下一页',exact:true}).click();await ready();assert.ok(await page.locator('tbody tr').count()>0);await page.getByText('白名单、字段原文与覆盖缺口',{exact:true}).click();assert.ok((await page.getByText('白名单、字段原文与覆盖缺口',{exact:true}).locator('..').locator('pre').innerText()).includes('😀'));assert.equal(await page.evaluate(()=>window.__injected),undefined);await page.getByRole('button',{name:'查看术语出处'}).first().click();await page.screenshot({path:path.join(directory,'candidate-sources.png'),fullPage:true});assert.deepEqual(snapshot(fixture.output),before);
+ });
+ await step('原生显式变更后旧候选标stale，查询和刷新不重提取',async()=>{
+  const ledger=loadKnowledgeLedger(fixture.cfg);ledger.revisions.at(-1).rationale+='；合成显式漂移';saveKnowledgeLedger(fixture.cfg,ledger);const after=snapshot(fixture.output);await page.getByRole('button',{name:'刷新术语记录'}).click();await ready();assert.ok((await page.locator('main').innerText()).includes('资料过期'));assert.deepEqual(snapshot(fixture.output),after);report.explicitLedgerDrift=true;
+ });
+ await step('窄屏与键盘历史查询、重载和退出只读，候选不变成审核按钮',async()=>{
+  await page.getByLabel('术语 ID（查看历史）').fill(fixture.termFixture.termId);await page.getByLabel('术语 ID（查看历史）').press('Enter');await ready();await page.getByRole('button',{name:'查看术语出处'}).last().click();await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(directory,'mobile-terms.png'),fullPage:true});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);assert.ok((await page.locator('main').innerText()).includes('来源需复核'));const before=snapshot(fixture.output);await page.reload();await ready();await page.getByRole('heading',{name:'术语与别名',exact:true}).waitFor();assert.deepEqual(snapshot(fixture.output),before);assert.equal(posts,0);await page.getByRole('button',{name:'退出登录'}).click();await page.getByRole('heading',{name:'连接你的本地项目'}).waitFor();
+ });
+ assert.deepEqual(report.pageErrors,[]);assert.deepEqual(report.externalRequests,[]);report.status='passed';
+}catch(e){report.status='failed';report.error=String(e);if(page){await page.screenshot({path:path.join(directory,'failure.png'),fullPage:true});fs.writeFileSync(path.join(directory,'failure-dom.txt'),await page.locator('body').innerText());}throw e;}
+finally{if(browser)await browser.close();if(fixture){Object.assign(report,await fixture.close());if(report.executorCalls!==0||!report.sourceUnchanged){report.status='failed';process.exitCode=1;}}report.commandPosts=posts;save();process.stdout.write(JSON.stringify({directory,status:report.status,steps:report.steps.length})+'\n');}
+})().catch(e=>{process.stderr.write(String(e)+'\n');process.exitCode=1;});

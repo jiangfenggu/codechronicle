@@ -27,7 +27,7 @@ import {
   unionPureAdd,
 } from "./classify";
 import { runAllGates } from "./gates";
-import { duplicateDeclarations } from "./ast";
+import { inspectConflictLanguage } from "../languages/conflict-providers";
 import { aiResolve, type AiResolveOptions } from "./ai";
 import type { SwitchGuard } from "../switches";
 
@@ -150,8 +150,7 @@ function tryLayer3(sides: ConflictSides, cls: ConflictClassification): ResolveAt
   //   并集会写出：private String state = "2"; private String state = "3";
   //   这在 Java 中是编译错误。此处直接降级，不靠门禁兼底。
   if (
-    cls.fileType === "java" &&
-    duplicateDeclarations(sides.base, sides.remote, sides.local, content).length > 0
+    (inspectConflictLanguage(sides.file, sides, content).checks?.duplicated.length ?? 0) > 0
   ) {
     return {
       layer: 3,

@@ -1,6 +1,7 @@
 # Dependencies and build output
 node_modules/
 dist/
+web-dist/
 coverage/
 *.tsbuildinfo
 
@@ -18,7 +19,34 @@ project.config.json
 *.p12
 *.pfx
 *.jks
+*.keystore
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+*.class
+*.jar
+*.exe
+*.zip
+*.tar.gz
+*.pyc
+__pycache__/
+.venv/
+.pytest_cache/
+.claude/
+.agents/
+.codex/
+.aws/
+.ssh/
+NodeJs/
 .local/
+/knowledge/
+/runs/
+/knowledge-status.json
+/latest-ask.json
+/latest-explain.json
 .idea/
 .vscode/
 .DS_Store
@@ -34,12 +62,26 @@ backups/
 conflicts/
 locks/
 reviews/
+audits/
+rag/
+/graph/
+/sync/
+/deployment/
+/service-jobs/
+/latest-sync.json
+/latest-successful-sync.json
+evaluations/
 knowledge-output/
 *.log
 
-# Internal handover/design material and machine-specific development scripts
-docs/
+# Public documentation is explicitly curated; local handoffs and acceptance artifacts stay local.
+/docs/*
+!/docs/public/
+!/docs/public/**
+
+# Other internal handover material and machine-specific development scripts
 tools/
 交接说明.md
 产出样例/
 _fixture/
+scenario-inspections/

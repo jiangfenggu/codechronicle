@@ -9,6 +9,7 @@
 
 import type { SwitchConfig } from "./switches";
 import type { VerifyConfig } from "./resolve/verify";
+import type { AiConfig } from "./ai/client";
 
 export type Mode = "dry-run" | "apply";
 
@@ -65,6 +66,7 @@ export interface Config {
   gitExe: string;
   gitTimeoutMs: number;
   piExe: string;
+  ai?: AiConfig;
   aiTimeoutMs: number;
   model: ModelConfig;
   repos: { include: string[]; exclude: string[] };
@@ -377,7 +379,7 @@ export interface ConflictSides {
 
 export type FileType =
   | "java" | "xml" | "properties" | "yml" | "sql"
-  | "gitignore" | "i18n" | "pom" | "script" | "other";
+  | "gitignore" | "i18n" | "pom" | "script" | "code" | "text" | "other";
 
 /** 分类结果 */
 export interface ConflictClassification {
@@ -386,6 +388,8 @@ export interface ConflictClassification {
   layer: 2 | 3 | 4 | 5;
   reason: string;
   fileType: FileType;
+  /** 单文件身份由固定注册表识别，不授予对应语言的语义或自动合并权限。 */
+  language?: import("./languages/registry").FileLanguage;
   /** 任一方是否含删除行 */
   hasDeletion: boolean;
   /** 相对 base 的新增行（用于门禁 2 的机械比对） */
@@ -411,6 +415,8 @@ export interface GateResults {
   g4Confidence: { pass: boolean; value: Confidence | null; detail: string };
   /** 门禁 5：Java 声明级结构校验（仅 .java 文件执行） */
   g5Ast?: { pass: boolean; detail: string; missing: string[] };
+  /** 当前文件的实际提供器与输入摘要；unsupported 不能当成已完成声明检查。 */
+  g5Language?: import("./languages/conflict-providers").ConflictLanguageResult;
   pass: boolean;
 }
 

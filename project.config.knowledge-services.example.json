@@ -1,0 +1,39 @@
+{
+  "root": "../my-project",
+  "output": "../my-project-knowledge",
+  "contextChars": 100000,
+  "maxReadFiles": 20,
+  "validation": {},
+  "knowledgeServices": [
+    {
+      "id": "team-memory",
+      "type": "tencentdb-agent-memory",
+      "enabled": false,
+      "baseUrl": "http://127.0.0.1:18421/v3",
+      "namespace": "example-routing-scope",
+      "apiKeyEnv": "KNOWLEDGE_ACCESS",
+      "timeoutMs": 5000,
+      "maxResults": 5,
+      "maxContextChars": 4000,
+      "maxQueryChars": 2000,
+      "maxResponseBytes": 1000000,
+      "wikiSearch": { "hop": 1, "decay": 0.5, "minScore": 0 },
+      "assets": [
+        {
+          "id": "wiki-example",
+          "kind": "wiki",
+          "repositories": ["root"],
+          "capabilities": ["search", "read"],
+          "tasks": { "ask": "optional", "explain": "optional", "audit": "optional", "develop": "optional" }
+        },
+        {
+          "id": "cg-example",
+          "kind": "code",
+          "repositories": ["root"],
+          "capabilities": ["search", "relations"],
+          "tasks": { "ask": "optional", "audit": "optional", "develop": "optional" }
+        }
+      ]
+    }
+  ]
+}

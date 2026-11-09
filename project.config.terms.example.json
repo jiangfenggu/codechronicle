@@ -1,0 +1,13 @@
+{
+  "root": "../my-project",
+  "output": "../my-project-knowledge",
+  "memoryEvolution": {
+    "enabled": false,
+    "semantic": { "enabled": false },
+    "allowGeneration": false,
+    "onIndexedCommit": false,
+    "aliasRanking": false,
+    "maxInputBytes": 32000000,
+    "maxOutputBytes": 32000000
+  }
+}
