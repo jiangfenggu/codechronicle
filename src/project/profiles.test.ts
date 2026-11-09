@@ -8,6 +8,44 @@ import { loadProjectConfig } from "./config";
 import { configuredModel } from "./model";
 import { taskFingerprint } from "./policies";
 
+/** 用户复制的唯一样例也是可执行输入：覆盖默认权限隔离及每个公开档案，不依赖真实仓库/凭证/工具。 */
+test("统一样例默认离线，全部档案经真实加载器解析且读取不产生输出", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "cc-example-config-"));
+  try {
+    fs.mkdirSync(path.join(temp, "source"));
+    const example = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../project.config.example.json"), "utf8"));
+    const file = path.join(temp, "project.config.json");
+    fs.writeFileSync(file, JSON.stringify({ ...example, root: "source", output: "knowledge" }));
+    const bytes = fs.readFileSync(file), local = loadProjectConfig(file);
+    assert.equal(example.defaultProfile, "local");
+    assert.equal(local.ai, undefined); assert.equal(local.models, undefined); assert.equal(local.rag?.embedding, undefined);
+    assert.equal(local.semanticAnalysis, undefined); assert.equal(local.server, undefined); assert.equal(local.web, undefined);
+    assert.equal(local.sync, undefined); assert.equal(local.memoryEvolution, undefined);
+    assert.equal(local.cacheMaintenance, undefined); assert.equal(local.storageMaintenance, undefined);
+    for (const name of Object.keys(example.profiles)) {
+      const configured = loadProjectConfig(file, name);
+      assert.equal(configured.root, path.join(temp, "source"), name);
+      assert.equal(configured.output, path.join(temp, "knowledge"), name);
+    }
+    const web = loadProjectConfig(file, "web");
+    assert.equal(web.web?.enabled, true); assert.equal(web.web?.allowTasks, false);
+    assert.equal(web.web?.allowReview, false); assert.equal(web.web?.allowApply, false);
+    assert.equal(web.web?.allowGeneration, false); assert.equal(web.web?.allowCandidateImport, false);
+    assert.deepEqual(web.server?.allowedActions, ["knowledge-list"]);
+    assert.equal(web.ai, undefined); assert.equal(web.rag?.embedding, undefined);
+    assert.equal(loadProjectConfig(file, "api").server, undefined);
+    assert.equal(loadProjectConfig(file, "go").semanticAnalysis?.go?.goos, "windows");
+    assert.equal(loadProjectConfig(file, "compaction").storageMaintenance?.allowSqliteCompaction, false);
+    assert.equal(loadProjectConfig(file, "namespace").storageMaintenance?.allowNamespaceRetirement, false);
+    assert.throws(() => loadProjectConfig(file, "web,api"), /profile/);
+    assert.equal(fs.existsSync(path.join(temp, "knowledge")), false);
+    assert.deepEqual(fs.readFileSync(file), bytes);
+  } finally {
+    assert.equal(path.dirname(temp), os.tmpdir()); assert.ok(path.basename(temp).startsWith("cc-example-config-"));
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("档案递归合并、数组替换、null删除，不修改基础配置", () => {
   const base = { root: "source", output: "out", exclude: ["a"], rag: { maxChunks: 10, embedding: { model: "base" } },
     defaultProfile: "local", profiles: { local: { exclude: ["b"], rag: { embedding: null } }, server: { output: "server-out" } } };

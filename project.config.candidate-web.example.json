@@ -1,7 +1,0 @@
-{
-  "root": "../your-source-project",
-  "output": "../your-knowledge-output",
-  "memoryEvolution": { "enabled": true },
-  "server": { "host": "127.0.0.1", "port": 8787, "tokenEnv": "PROJECT_WEB_TOKEN", "allowedActions": ["index", "knowledge-list"] },
-  "web": { "enabled": true, "allowTasks": false, "allowReview": true, "allowApply": false, "allowCandidateImport": true }
-}

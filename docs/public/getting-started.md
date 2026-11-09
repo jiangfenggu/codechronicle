@@ -33,8 +33,10 @@ Generated knowledge contains source text: keep it private, even when the tool it
 
 ## 3. Open the local workbench
 
-Copy [project.config.web.example.json](../../project.config.web.example.json) to
-`project.config.json`. Edit `root`, `output`, and `web.enabled`. A minimal configuration is:
+Copy [project.config.example.json](../../project.config.example.json) to `project.config.json`.
+Edit the top-level `root` and `output`, then select `--profile web` for both index and serve.
+The default `local` profile is offline. See [configuration and profiles](configuration.md).
+If you prefer a smaller file, the following standalone configuration also works without a profile:
 
 ```json
 {
@@ -59,7 +61,7 @@ Paths inside a config file are relative to that file. Index using the same confi
 before starting the service. Do not combine `--config` with `--root`/`--output` overrides.
 
 ```bash
-node dist/project/cli.js index --config project.config.json
+node dist/project/cli.js index --config project.config.json --profile web
 ```
 
 Generate a token for your local shell. Print it only in your own terminal for login;
@@ -70,7 +72,7 @@ PowerShell:
 ```powershell
 $env:PROJECT_SERVICE_TOKEN = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
 $env:PROJECT_SERVICE_TOKEN
-node dist/project/cli.js serve --config project.config.json
+node dist/project/cli.js serve --config project.config.json --profile web
 ```
 
 Bash:
@@ -78,9 +80,10 @@ Bash:
 ```bash
 export PROJECT_SERVICE_TOKEN="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
 printf '%s\n' "$PROJECT_SERVICE_TOKEN"
-node dist/project/cli.js serve --config project.config.json
+node dist/project/cli.js serve --config project.config.json --profile web
 ```
 
+For the standalone JSON shown above, omit `--profile web` because it has no profiles.
 Open `http://127.0.0.1:8787/ui/` and enter that token. Stop the service with Ctrl+C.
 The workbench provides sources, graphs, contracts, knowledge/experience, tasks and
 maintenance records. Write workflows require their own explicit permissions.
@@ -96,13 +99,13 @@ JS/TS static analysis uses the installed TypeScript compiler API. For deeper ana
 | Python | Python 3.11/3.12 on PATH; bundled AST source | `semanticAnalysis.providers: ["python"]` |
 | Go | Supported Go 1.22/1.23 toolchain; `npm run build:parser-go -- --go <native executable>` | Explicit `goos`, `goarch` and language version |
 
-Start with [Java/Python configuration](../../project.config.semantic.example.json)
-or [Go configuration](../../project.config.go.example.json).
+Use the `semantic` (Java/Python) or `go` profile in the
+[single template](../../project.config.example.json). Prepare tools before enabling that profile.
 
 ```bash
-node dist/project/cli.js semantic-toolcheck --config project.config.json
-node dist/project/cli.js index --config project.config.json
-node dist/project/cli.js graph --config project.config.json
+node dist/project/cli.js semantic-toolcheck --config project.config.json --profile semantic
+node dist/project/cli.js index --config project.config.json --profile semantic
+node dist/project/cli.js graph --config project.config.json --profile semantic
 ```
 
 Helpers parse indexed text; they do not load repository plugins or execute business
@@ -112,8 +115,9 @@ recognition does not grant automatic merge eligibility.
 
 ## 5. Add a model when needed
 
-Copy [the API example](../../project.config.api.example.json). Set the endpoint and
-model for your provider. Store credentials in the named environment variable:
+Configure `profiles.api.ai` in [the single template](../../project.config.example.json),
+then use `--profile api`. Set your endpoint/model and store credentials in the named
+environment variable. The `ai` section has this shape:
 
 ```json
 {
@@ -127,21 +131,22 @@ model for your provider. Store credentials in the named environment variable:
 }
 ```
 
-This is a fragment to merge into a config containing `root` and `output`; replace
-the deliberately invalid endpoint. The client appends `/chat/completions`.
-Other protocol examples and model routing are in
-[project.config.profiles.example.json](../../project.config.profiles.example.json).
+This is a fragment to merge into your chosen profile (or a standalone config containing
+`root` and `output`); replace the deliberately invalid endpoint. The client appends
+`/chat/completions`. The `local-model` profile shows Ollama and task routing;
+the `server` profile shows a deployment template. Profiles do not automatically combine.
 
 PowerShell can read a key without putting its value in command history:
 
 ```powershell
 $env:CODECHRONICLE_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'API key' -AsSecureString)).Password
-node dist/project/cli.js ask --config project.config.json --question "Where is request authentication checked?"
+node dist/project/cli.js ask --config project.config.json --profile api --question "Where is request authentication checked?"
 ```
 
 The application does not automatically load `.env`. Selected code/context can be sent
 to the configured model. Set permitted source scope and provider settings deliberately.
-Embedding uses separate configuration; see [the embedding example](../../project.config.semantic-memory.example.json).
+Embedding uses separate configuration; see `profiles.semantic-memory.rag.embedding`
+in [the template](../../project.config.example.json).
 AI commands do not become offline merely because the workbench is local.
 
 ## 6. Explore memory and contracts
@@ -158,9 +163,9 @@ node dist/project/memory-benchmark-cli.js --help
 
 Knowledge extraction uses a model and creates candidates. Review exact revisions
 before expecting them in context. Contract building requires explicit service/spec
-mapping: [specifications](../../project.config.contracts.example.json),
-[Java HTTP](../../project.config.contract-java.example.json),
-[messages](../../project.config.messages.example.json).
+mapping in the template's `contracts`, `contract-java` or `messages` profiles.
+These examples preserve disabled contract switches; configure the mapping and enable
+it explicitly before using the same profile for index/build/inspect.
 Source declaration links do not prove deployed service or message compatibility.
 
 ## 7. Back up before maintenance
@@ -182,10 +187,9 @@ Backups cover the native output state, including consistent SQLite snapshots; so
 repositories need a separate backup. Restoration does not replay failed tasks.
 
 SQLite checkpoint, compaction and namespace retirement have independent switches,
-current-backup requirements and exact approval hashes. See the
-[maintenance](../../project.config.storage-maintenance.example.json),
-[compaction](../../project.config.compaction.example.json) and
-[namespace](../../project.config.namespace.example.json) examples.
+current-backup requirements and exact approval hashes. See the `storage-maintenance`,
+`compaction` and `namespace` profiles in [the single template](../../project.config.example.json).
+Choose the same effective profile for backup, planning, review and execution.
 Quarantine is recoverable storage, not proof of physical space reclaimed. Permanent
 purge and online maintenance coordination are outside the current implementation.
 

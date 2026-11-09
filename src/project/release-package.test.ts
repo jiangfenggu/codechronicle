@@ -29,6 +29,8 @@ test("release package includes only explicit source/runtime/template files and r
   assert.equal(checked.status, "verified"); assert.equal(checked.application.private, true);
   assert.equal(checked.distribution.goHelper, "explicit-build-required");
   assert.equal(checked.distribution.dependencies, "npm-ci-required"); assert.equal(checked.distribution.publicRelease, "not-authorized");
+  assert.deepEqual(fs.readdirSync(packageRoot).filter(name => /^project\.config(?:\.[a-z-]+)?\.example\.json$/.test(name)), ["project.config.example.json"]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(packageRoot, "project.config.example.json"), "utf8")).defaultProfile, "local");
   for (const file of [".git", ".local", "node_modules", "project.config.json", "config.json", "docs", "dist/parsers"]) assert.equal(fs.existsSync(path.join(packageRoot, file)), false);
   for (const file of ["dist/project/cli.js", "src/project/doctor.ts", "policies/retrieval.md", "parsers/python/semantic_helper.py", "parsers/java/codechronicle/semantic/Main.java", "parsers/java/codechronicle/semantic/MessageScanner.java", "parsers/go/main.go", "parsers/go/main_test.go"]) {
     assert.equal(fs.existsSync(path.join(packageRoot, file)), true);

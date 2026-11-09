@@ -48,9 +48,11 @@ The output contains the current index, source snapshots, Git evidence and graph 
 The commands do not run the target project's code. The first graph uses the JS/TS provider;
 deep Java/Python/Go analysis requires explicit configuration and prepared tools.
 
-For the browser workbench, copy [the Web example](project.config.web.example.json) to
-`project.config.json`, set your source/output directories and `web.enabled` to `true`,
-then set a local access token and run `serve`. The [step-by-step guide](docs/public/getting-started.md)
+One [project configuration template](project.config.example.json) contains shared settings
+and optional profiles. Copy it to `project.config.json`, set your source/output directories,
+then select `--profile web` to index and serve the read-only workbench with a local access token.
+The default `local` profile stays offline. See [profile selection](docs/public/configuration.md).
+The [step-by-step guide](docs/public/getting-started.md)
 includes PowerShell and shell commands, model setup, and backup/recovery.
 
 ## Why the boundaries matter

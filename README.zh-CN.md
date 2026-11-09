@@ -45,8 +45,9 @@ node dist/project/cli.js graph --root ../my-project --output ../my-project-knowl
 输出包含索引、源码快照、Git 证据和图产物。这些命令不运行目标项目的业务代码。
 首次图使用 JS/TS 提供器；Java/Python/Go 深度解析需准备固定助手并显式开启配置。
 
-要使用页面，把 [Web 示例](project.config.web.example.json) 复制为 `project.config.json`，
-填写源码和输出目录，设置 `web.enabled=true`，再配置本机访问令牌并运行 `serve`。
+现在只需一份[统一配置模板](project.config.example.json)。复制为 `project.config.json`，
+修改顶部源码和输出目录即可默认离线使用；打开只读工作台时，索引和启动都选择 `--profile web`，
+并设置本机访问令牌。高级功能统一放在文件内的 `profiles`，见[配置选择说明](docs/public/configuration.md)。
 [使用指南](docs/public/getting-started.md)包含 PowerShell／Shell 命令、模型接入和备份恢复步骤。
 
 ## 核心工程取舍

@@ -13,7 +13,7 @@
   "rag": {
     "maxChunks": 2000,
     "maxIndexChunks": 20000,
-    "memory": { "enabled": false, "maxEntries": 2000, "minSimilarity": 0.35 }
+    "memory": {"enabled":false,"maxEntries":2000,"minSimilarity":0.35}
   },
   "graph": {
     "enabled": true,
@@ -27,5 +27,465 @@
   "knowledgeServices": [],
   "maxRepairAttempts": 0,
   "exclude": [],
-  "validation": {}
+  "validation": {},
+  "defaultProfile": "local",
+  "profiles": {
+    "local": {},
+    "web": {
+      "server": {"host":"127.0.0.1","port":8787,"tokenEnv":"PROJECT_SERVICE_TOKEN","allowedActions":["knowledge-list"]},
+      "web": {
+        "enabled": true,
+        "allowReview": false,
+        "allowApply": false,
+        "sessionIdleMs": 1800000,
+        "sessionMaxMs": 28800000,
+        "maxSessions": 8,
+        "maxQueryBytes": 2000000,
+        "maxGraphNodes": 200,
+        "maxGraphEdges": 500,
+        "maxReadBytes": 256000000,
+        "allowTasks": false
+      }
+    },
+    "api": {
+      "ai": {
+        "type": "chat-completions",
+        "baseUrl": "https://api.example.invalid/v1",
+        "model": "YOUR_MODEL",
+        "apiKeyEnv": "CODECHRONICLE_API_KEY",
+        "timeoutMs": 180000
+      }
+    },
+    "semantic": {
+      "semanticAnalysis": {
+        "enabled": true,
+        "providers": ["java","python"],
+        "strict": false,
+        "timeoutMs": 60000,
+        "maxInputBytes": 32000000,
+        "maxOutputBytes": 32000000,
+        "java": {"javaExe":"java","languageLevel":"17"},
+        "python": {"pythonExe":"python","languageVersion":"3.12","sourceRoots":["."]}
+      }
+    },
+    "go": {
+      "semanticAnalysis": {
+        "enabled": true,
+        "providers": ["java","python","go"],
+        "strict": false,
+        "timeoutMs": 60000,
+        "maxInputBytes": 32000000,
+        "maxOutputBytes": 32000000,
+        "java": {"javaExe":"java","languageLevel":"17"},
+        "python": {"pythonExe":"python","languageVersion":"3.12","sourceRoots":["."]},
+        "go": {
+          "languageVersion": "1.23",
+          "goos": "windows",
+          "goarch": "amd64",
+          "tags": [],
+          "includeTests": false,
+          "moduleReplacements": []
+        }
+      }
+    },
+    "local-model": {
+      "models": {
+        "local": {
+          "type": "ollama",
+          "baseUrl": "http://localhost:11434",
+          "model": "YOUR_LOCAL_MODEL",
+          "timeoutMs": 180000,
+          "maxTokens": 4096
+        },
+        "remote": {
+          "type": "chat-completions",
+          "baseUrl": "https://api.example.invalid/v1",
+          "model": "YOUR_REMOTE_MODEL",
+          "apiKeyEnv": "CODECHRONICLE_API_KEY",
+          "timeoutMs": 180000
+        }
+      },
+      "modelRouting": {"default":"local","audit":"local","develop":"local"},
+      "schedule": {"at":"09:00","taskName":"CodeChronicleSync","timeoutSeconds":7200}
+    },
+    "server": {
+      "models": {
+        "local": {
+          "type": "ollama",
+          "baseUrl": "http://localhost:11434",
+          "model": "YOUR_LOCAL_MODEL",
+          "timeoutMs": 180000,
+          "maxTokens": 4096
+        },
+        "remote": {
+          "type": "chat-completions",
+          "baseUrl": "https://api.example.invalid/v1",
+          "model": "YOUR_REMOTE_MODEL",
+          "apiKeyEnv": "CODECHRONICLE_API_KEY",
+          "timeoutMs": 180000
+        }
+      },
+      "modelRouting": {"default":"local","audit":"local","develop":"local"},
+      "schedule": {"at":"09:00","taskName":"CodeChronicleSync","timeoutSeconds":7200},
+      "server": {
+        "host": "127.0.0.1",
+        "port": 8787,
+        "tokenEnv": "CODECHRONICLE_SERVICE_TOKEN",
+        "allowedActions": ["index","ask","explain","audit","knowledge-list"],
+        "maxQueue": 16,
+        "maxJobs": 1000,
+        "shutdownGraceMs": 30000
+      },
+      "deployment": {
+        "nodePath": "/usr/bin/node",
+        "cliPath": "/opt/codechronicle/dist/project/cli.js",
+        "configPath": "/etc/codechronicle/project.local.json",
+        "workingDirectory": "/opt/codechronicle",
+        "user": "knowledge",
+        "environmentFile": "/etc/codechronicle/runtime.env",
+        "enableApi": true,
+        "enableSync": false,
+        "calendar": "*-*-* 09:00:00 UTC",
+        "timeoutSeconds": 7200
+      }
+    },
+    "contracts": {
+      "contracts": {
+        "enabled": false,
+        "services": [{"id":"inventory","roots":["root/inventory"],"adapters":[]}],
+        "specs": [
+          {"fileId":"root/inventory/openapi.json","serviceId":"inventory","format":"openapi"},
+          {"fileId":"root/inventory/inventory.proto","serviceId":"inventory","format":"proto"}
+        ],
+        "clients": [],
+        "channels": [],
+        "maxFiles": 1000,
+        "maxInputBytes": 32000000,
+        "maxOutputBytes": 32000000,
+        "maxNodes": 100000,
+        "maxOperations": 10000,
+        "maxRelations": 20000,
+        "maxReferences": 20000,
+        "maxSchemaDepth": 32,
+        "timeoutMs": 60000
+      }
+    },
+    "contract-java": {
+      "contracts": {
+        "enabled": false,
+        "services": [
+          {
+            "id": "inventory",
+            "roots": ["root/inventory"],
+            "adapters": ["spring-web"],
+            "environment": "development",
+            "basePath": ""
+          },
+          {
+            "id": "orders",
+            "roots": ["root/orders"],
+            "adapters": ["openfeign"],
+            "environment": "development",
+            "basePath": ""
+          }
+        ],
+        "specs": [],
+        "clients": [
+          {
+            "fromService": "orders",
+            "symbol": "com.example.InventoryClient",
+            "toService": "inventory",
+            "environment": "development"
+          }
+        ],
+        "java": {"javaExe":"java","languageLevel":"17"},
+        "maxFiles": 1000,
+        "maxInputBytes": 32000000,
+        "maxOutputBytes": 32000000,
+        "maxNodes": 100000,
+        "maxOperations": 10000,
+        "maxRelations": 20000,
+        "maxReferences": 20000,
+        "maxSchemaDepth": 32,
+        "timeoutMs": 60000
+      }
+    },
+    "messages": {
+      "contracts": {
+        "enabled": false,
+        "services": [
+          {"id":"orders","roots":["root/orders"],"adapters":["spring-kafka"],"environment":"test"},
+          {"id":"inventory","roots":["root/inventory"],"adapters":["spring-kafka"],"environment":"test"}
+        ],
+        "specs": [],
+        "clients": [],
+        "channels": [{"id":"order-created-v1","broker":"main","topic":"order.created","version":"1","repositories":["root"]}],
+        "channelBindings": [
+          {
+            "channelId": "order-created-v1",
+            "serviceId": "orders",
+            "direction": "producer",
+            "symbol": "example.orders.OrderPublisher",
+            "member": "sender"
+          },
+          {
+            "channelId": "order-created-v1",
+            "serviceId": "inventory",
+            "direction": "consumer",
+            "symbol": "example.inventory.OrderListener",
+            "member": "onCreated",
+            "parameterTypes": ["String"]
+          }
+        ],
+        "java": {"javaExe":"java","languageLevel":"17"},
+        "maxFiles": 1000,
+        "maxInputBytes": 32000000,
+        "maxOutputBytes": 32000000,
+        "maxNodes": 100000,
+        "maxOperations": 10000,
+        "maxRelations": 20000,
+        "maxReferences": 20000,
+        "maxSchemaDepth": 32,
+        "timeoutMs": 60000
+      },
+      "web": {"enabled":false}
+    },
+    "scenario": {"memoryGovernance":{"scenario":{"mode":"off","maxFacts":128,"maxEntries":2000}}},
+    "maintenance": {
+      "memoryGovernance": {
+        "scenario": {"mode":"off","maxFacts":128,"maxEntries":2000},
+        "maintenance": {"enabled":false,"useEmbedding":false,"maxEntries":2000,"maxPairs":5000,"maxProposals":100}
+      }
+    },
+    "evolution": {
+      "memoryEvolution": {
+        "enabled": false,
+        "semantic": {"enabled":false},
+        "allowGeneration": false,
+        "onIndexedCommit": false,
+        "aliasRanking": false,
+        "maxEntries": 2000,
+        "maxRevisions": 10000,
+        "maxPairs": 5000,
+        "maxSuggestions": 100,
+        "maxInputBytes": 32000000,
+        "maxOutputBytes": 32000000
+      }
+    },
+    "terms": {
+      "memoryEvolution": {
+        "enabled": false,
+        "semantic": {"enabled":false},
+        "allowGeneration": false,
+        "onIndexedCommit": false,
+        "aliasRanking": false,
+        "maxInputBytes": 32000000,
+        "maxOutputBytes": 32000000
+      }
+    },
+    "alias": {
+      "memoryEvolution": {
+        "enabled": false,
+        "aliasRanking": false,
+        "semantic": {"enabled":false},
+        "allowGeneration": false,
+        "onIndexedCommit": false
+      }
+    },
+    "semantic-memory": {
+      "memoryEvolution": {
+        "enabled": false,
+        "semantic": {"enabled":false},
+        "allowGeneration": false,
+        "onIndexedCommit": false,
+        "aliasRanking": false
+      },
+      "rag": {
+        "embedding": {
+          "type": "openai-compatible",
+          "baseUrl": "http://127.0.0.1:8080/v1",
+          "model": "configure-your-model",
+          "apiKeyEnv": "PROJECT_EMBEDDING_KEY",
+          "timeoutMs": 30000
+        }
+      }
+    },
+    "commit-trigger": {
+      "memoryEvolution": {
+        "enabled": true,
+        "onIndexedCommit": true,
+        "allowGeneration": false,
+        "commitTrigger": {
+          "targets": [{"repository":"root","targetRef":"refs/heads/main"}],
+          "maxCommits": 100,
+          "maxDiffChars": 12000,
+          "maxDraftBytes": 4000000,
+          "maxComparisonBytes": 8000000
+        }
+      }
+    },
+    "generation": {
+      "memoryEvolution": {
+        "enabled": true,
+        "allowGeneration": true,
+        "maintenanceGeneration": {"modelId":"maintenance"},
+        "onIndexedCommit": true,
+        "commitTrigger": {
+          "targets": [{"repository":"root","targetRef":"refs/heads/main"}],
+          "maxCommits": 100,
+          "maxDiffChars": 12000,
+          "maxDraftBytes": 4000000,
+          "maxComparisonBytes": 8000000
+        }
+      },
+      "models": {
+        "maintenance": {
+          "type": "chat-completions",
+          "baseUrl": "http://127.0.0.1:8080/v1",
+          "model": "configure-your-model",
+          "apiKeyEnv": "PROJECT_MAINTENANCE_MODEL_KEY",
+          "maxTokens": 4096,
+          "maxRetries": 0,
+          "timeoutMs": 60000
+        }
+      }
+    },
+    "candidate-web": {
+      "memoryEvolution": {"enabled":true},
+      "server": {"host":"127.0.0.1","port":8787,"tokenEnv":"PROJECT_WEB_TOKEN","allowedActions":["index","knowledge-list"]},
+      "web": {"enabled":true,"allowTasks":false,"allowReview":true,"allowApply":false,"allowCandidateImport":true}
+    },
+    "generation-web": {
+      "server": {
+        "host": "127.0.0.1",
+        "port": 8787,
+        "tokenEnv": "PROJECT_WEB_TOKEN",
+        "allowedActions": ["candidate-plan","generation-plan","generation-run","generation-materialize"],
+        "maxBodyBytes": 1000000
+      },
+      "web": {"enabled":true,"allowTasks":true,"allowGeneration":false,"allowReview":false,"allowCandidateImport":false},
+      "memoryEvolution": {
+        "enabled": true,
+        "allowGeneration": true,
+        "maintenanceGeneration": {"modelId":"maintenance"},
+        "onIndexedCommit": true,
+        "commitTrigger": {
+          "targets": [{"repository":"root","targetRef":"refs/heads/main"}],
+          "maxCommits": 100,
+          "maxDiffChars": 12000,
+          "maxDraftBytes": 4000000,
+          "maxComparisonBytes": 8000000
+        }
+      },
+      "models": {
+        "maintenance": {
+          "type": "chat-completions",
+          "baseUrl": "http://127.0.0.1:8080/v1",
+          "model": "configure-your-model",
+          "apiKeyEnv": "PROJECT_MAINTENANCE_MODEL_KEY",
+          "maxTokens": 4096,
+          "maxRetries": 0,
+          "timeoutMs": 60000
+        }
+      }
+    },
+    "knowledge-services": {
+      "knowledgeServices": [
+        {
+          "id": "team-memory",
+          "type": "tencentdb-agent-memory",
+          "enabled": false,
+          "baseUrl": "http://127.0.0.1:18421/v3",
+          "namespace": "example-routing-scope",
+          "apiKeyEnv": "KNOWLEDGE_ACCESS",
+          "timeoutMs": 5000,
+          "maxResults": 5,
+          "maxContextChars": 4000,
+          "maxQueryChars": 2000,
+          "maxResponseBytes": 1000000,
+          "wikiSearch": {"hop":1,"decay":0.5,"minScore":0},
+          "assets": [
+            {
+              "id": "wiki-example",
+              "kind": "wiki",
+              "repositories": ["root"],
+              "capabilities": ["search","read"],
+              "tasks": {"ask":"optional","explain":"optional","audit":"optional","develop":"optional"}
+            },
+            {
+              "id": "cg-example",
+              "kind": "code",
+              "repositories": ["root"],
+              "capabilities": ["search","relations"],
+              "tasks": {"ask":"optional","audit":"optional","develop":"optional"}
+            }
+          ]
+        }
+      ]
+    },
+    "cache-maintenance": {
+      "cacheMaintenance": {
+        "enabled": false,
+        "allowQuarantine": false,
+        "maxFiles": 10000,
+        "maxScanBytes": 64000000,
+        "maxReferences": 20000,
+        "maxPlanFiles": 1000
+      }
+    },
+    "cache-web": {
+      "server": {"host":"127.0.0.1","port":8787,"tokenEnv":"PROJECT_SERVICE_TOKEN","allowedActions":["index","cache-plan"]},
+      "web": {"enabled":false,"allowTasks":false,"allowReview":false,"allowApply":false},
+      "cacheMaintenance": {
+        "enabled": false,
+        "allowQuarantine": false,
+        "maxFiles": 10000,
+        "maxScanBytes": 64000000,
+        "maxReferences": 20000,
+        "maxPlanFiles": 1000
+      }
+    },
+    "storage-inspection": {"storageInspection":{"maxEntries":100000,"maxReadBytes":512000000,"maxReferences":100000,"timeoutMs":30000}},
+    "storage-maintenance": {
+      "storageMaintenance": {
+        "enabled": false,
+        "allowSqliteMaintenance": false,
+        "allowPurge": false,
+        "maxDatabaseBytes": 2048000000,
+        "minFreeBytes": 32000000,
+        "maxPlanBytes": 1000000
+      }
+    },
+    "compaction": {
+      "storageMaintenance": {
+        "enabled": false,
+        "allowSqliteMaintenance": false,
+        "allowSqliteCompaction": false,
+        "allowPurge": false,
+        "maxDatabaseBytes": 2048000000,
+        "minFreeBytes": 32000000,
+        "maxPlanBytes": 1000000
+      }
+    },
+    "namespace": {
+      "rag": {
+        "embedding": {
+          "baseUrl": "http://127.0.0.1:11434/v1",
+          "model": "replace-with-your-existing-embedding-model",
+          "timeoutMs": 30000
+        }
+      },
+      "storageMaintenance": {
+        "enabled": false,
+        "allowNamespaceRetirement": false,
+        "allowSqliteMaintenance": false,
+        "allowSqliteCompaction": false,
+        "allowPurge": false,
+        "maxDatabaseBytes": 2048000000,
+        "minFreeBytes": 32000000,
+        "maxPlanBytes": 1000000
+      }
+    },
+    "sync": {"sync":{"enabled":false,"repositories":["root"],"timeoutMs":120000,"refreshVectors":false}}
+  }
 }
