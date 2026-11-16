@@ -60,6 +60,11 @@ function integer(value: unknown, fallback: number, min: number, max: number): nu
  * @returns 命令、参数、超时及可选环境变量白名单。
  * @throws 命令/参数格式或允许环境变量配置不合法时抛错；此处不执行命令。
  */
+function ratio(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) throw new Error("contextRelevance 必须为 0～1 之间的数值");
+  return value;
+}
+
 function command(value: unknown): CommandSpec {
   const o = object(value);
   if (typeof o.command !== "string" || !o.command.trim() || !Array.isArray(o.args) ||
@@ -178,6 +183,10 @@ export function parseProjectConfig(value: unknown, base = process.cwd()): Projec
     contextChars: integer(o.contextChars, 100000, 4000, 500000),
     maxReadFiles: integer(o.maxReadFiles, 20, 1, 100),
     maxRepairAttempts: integer(o.maxRepairAttempts, 0, 0, 2),
+    // 只在显式配置时写入对象：新增可选字段不改变既有配置的解析结果和已保存计划的配置摘要。
+    ...(o.maxFormatRetries === undefined ? {} : { maxFormatRetries: integer(o.maxFormatRetries, 1, 0, 2) }),
+    ...(o.contextRelevance === undefined ? {} : { contextRelevance: ratio(o.contextRelevance) }),
+    ...(o.planContextChars === undefined ? {} : { planContextChars: integer(o.planContextChars, 100000, 4000, 500000) }),
     ...(o.memoryGovernance === undefined ? {} : { memoryGovernance: parseMemoryGovernance(o.memoryGovernance) }),
     ...(o.memoryEvolution===undefined?{}:{memoryEvolution:parseEvolutionConfig(o.memoryEvolution)}),
     ...(o.cacheMaintenance === undefined ? {} : { cacheMaintenance: parseCacheMaintenance(o.cacheMaintenance) }),

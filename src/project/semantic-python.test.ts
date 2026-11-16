@@ -155,3 +155,76 @@ test("语义缓存伪造覆盖、语言、来源片段或作用域即使更新�
   const hints = semanticNeighbors(base, ["root/app.py"], 1, 8);
   assert.equal(hints.hints.length, 0);
 }));
+
+/** 列出语义图目录和产物清单里的全部文件，用来确认重复索引没有新增副本。 */
+function semanticFiles(output: string): string[] {
+  const found: string[] = [];
+  const walk = (directory: string) => {
+    if (!fs.existsSync(directory)) return;
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const target = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(target); else found.push(path.relative(output, target).split(path.sep).join("/"));
+    }
+  };
+  walk(path.join(output, "graph/semantic")); walk(path.join(output, "storage/artifacts"));
+  return found.sort();
+}
+
+test("输入与工具未变的确定性partial图直接复用，不重跑助手也不新增副本；源码变化后重新分析", async () => fixture(async directory => {
+  const root = path.join(directory, "source"); fs.mkdirSync(root);
+  fs.writeFileSync(path.join(root, "good.py"), "def go(): return 1\ndef run(): return go()\n");
+  fs.writeFileSync(path.join(root, "bad.py"), "def broken(:\n    pass\n");
+  const cfg = parseProjectConfig({ root, output: path.join(directory, "out"), semanticAnalysis: { enabled: true, providers: ["python"] } });
+  const index = await buildProjectIndex(cfg), first = inspectSemanticGraph(index, cfg);
+  assert.equal(first.status, "current"); assert.equal(first.graph!.status, "partial");
+  assert.ok(first.graph!.files.some(file => file.status === "parse-error"));
+  assert.ok(!first.graph!.files.some(file => ["tool-unavailable", "timeout", "failed"].includes(file.status)));
+  const files = semanticFiles(cfg.output), pointer = path.join(cfg.output, "graph/semantic/last-attempt.json"), before = fs.readFileSync(pointer);
+  assert.equal(files.filter(file => file.endsWith("/graph.json")).length, 1);
+
+  // index 带显式重试标记；语法错误这类缺口重跑结果不变，应直接使用已发布的图。
+  const again = await buildProjectIndex(cfg);
+  assert.deepEqual(semanticFiles(cfg.output), files); assert.deepEqual(fs.readFileSync(pointer), before);
+  let verified = 0;
+  const reused = await resolveSemanticGraph(again, cfg, async () => { verified++; }, { retryIncomplete: true });
+  assert.equal(reused.basisHash, first.graph!.basisHash); assert.equal(reused.status, "partial"); assert.equal(verified, 1);
+  assert.deepEqual(semanticFiles(cfg.output), files);
+  // 复用缓存前仍执行调用方的实时来源复核，复核失败不返回旧图。
+  await assert.rejects(() => resolveSemanticGraph(again, cfg, async () => { throw new Error("source changed"); }, { retryIncomplete: true }), /source changed/);
+
+  // strict 下首次分析保留失败图并拒绝；再次运行命中同一缓存仍然拒绝，且不再存第二份。
+  const strict = { ...cfg, semanticAnalysis: { ...cfg.semanticAnalysis!, strict: true } };
+  await assert.rejects(() => resolveSemanticGraph(again, strict, async () => {}, { retryIncomplete: true }), /严格/);
+  const strictFiles = semanticFiles(cfg.output);
+  assert.equal(strictFiles.filter(file => file.endsWith("/graph.json")).length, 2);
+  await assert.rejects(() => resolveSemanticGraph(again, strict, async () => {}, { retryIncomplete: true }), /严格/);
+  assert.deepEqual(semanticFiles(cfg.output), strictFiles);
+
+  // 源码修复后输入摘要变化，必须重新分析并得到完整图。
+  fs.writeFileSync(path.join(root, "bad.py"), "def fixed():\n    return 2\n");
+  const repaired = await buildProjectIndex(cfg), current = inspectSemanticGraph(repaired, cfg);
+  assert.equal(current.status, "current"); assert.equal(current.graph!.status, "complete");
+  assert.equal(semanticFiles(cfg.output).filter(file => file.endsWith("/graph.json")).length, 3);
+}));
+
+test("工具不可用属于瞬时缺口：每次显式重试都重新探测，结果字节相同时沿用原文件；工具恢复后重新分析", async () => fixture(async directory => {
+  const root = path.join(directory, "source"); fs.mkdirSync(root);
+  fs.writeFileSync(path.join(root, "app.py"), "def go(): return 1\ndef run(): return go()\n");
+  const raw = { root, output: path.join(directory, "out"), semanticAnalysis: { enabled: true, providers: ["python"] } };
+  const missing = parseProjectConfig({ ...raw, semanticAnalysis: { ...raw.semanticAnalysis, python: { pythonExe: path.join(directory, "no-python.exe") } } });
+  const index = await buildProjectIndex(missing), first = inspectSemanticGraph(index, missing);
+  assert.equal(first.graph!.status, "partial");
+  assert.ok(first.graph!.files.some(file => file.status === "tool-unavailable"));
+  const files = semanticFiles(missing.output), pointer = path.join(missing.output, "graph/semantic/last-attempt.json"), before = fs.readFileSync(pointer);
+  assert.equal(files.filter(file => file.endsWith("/graph.json")).length, 1);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const retried = await buildProjectIndex(missing);
+    assert.equal(inspectSemanticGraph(retried, missing).graph!.status, "partial");
+    assert.deepEqual(semanticFiles(missing.output), files); assert.deepEqual(fs.readFileSync(pointer), before);
+  }
+  // 换回可用解释器：配置进入输入摘要，旧的不可用结果不会被沿用。
+  const available = parseProjectConfig(raw), recovered = await buildProjectIndex(available);
+  const current = inspectSemanticGraph(recovered, available);
+  assert.equal(current.status, "current"); assert.equal(current.graph!.status, "complete");
+  assert.ok(current.graph!.edges.some(edge => edge.kind === "calls"));
+}));

@@ -10,8 +10,9 @@ import { ExecError, run } from "../exec";
 import { atomicWrite, hash, safeJoin, validateOutput, withProjectLock } from "./paths";
 import { indexFingerprint } from "./index";
 import { ragContext } from "./rag";
+import { planConfig } from "./context";
 import { taskFingerprint } from "./policies";
-import { checkedText, jsonObject, modelInstructions, parseReads, stringList } from "./model";
+import { checkedText, modelInstructions, noteDroppedReads, READ_PLAN_RULES, requestReadPlan, stringList, validatedModelOutput } from "./model";
 import { materializeEdits, parseProposal, type EditProposal } from "./edits";
 import type { Model, ProjectConfig, ProjectIndex, ScenarioTaskDeclaration } from "./types";
 import { assertIndexedBaseline, curatedFingerprint } from "./baseline";
@@ -211,38 +212,51 @@ async function developAttempt(index: ProjectIndex, cfg: ProjectConfig, requireme
     try {
       await assertIndexedBaseline(index, cfg);
       const options = { task: "develop" as const, externalSession: external, scenarioSession: scenario };
-      const context = await ragContext(index, requirement, cfg, [], options);
+      // 计划请求只用来分析影响面和选补读范围：用较小预算和详细文件地图。
+      const context = await ragContext(index, requirement, planConfig(cfg), [], { ...options, detailedMap: cfg.planContextChars !== undefined });
       const firstMemoryHash = scenario.selectedMemoryHash();
       const currentFeedback = previousMemoryHash === firstMemoryHash ? feedback : "";
       atomicWrite(path.join(directory, "retrieval.json"), JSON.stringify([context.trace], null, 2));
       if (!context.files.length) throw new Error("未发现可分析源码，请检查扫描范围和 omissions.json");
-      const plan = jsonObject(await model(`${modelInstructions(cfg)}\n需求：${requirement}\n${currentFeedback}` +
+      const plan = await requestReadPlan(model, cfg, index, `${modelInstructions(cfg)}\n需求：${requirement}\n${currentFeedback}` +
         '先分析需求和影响面，选择需要补读的代码、调用方和测试。返回 {"summary":"实施分析",' +
-        '"readFiles":[{"id":"root/src/x.ts","startLine":1,"endLine":100}],"questions":[]}。' +
-        "只有阻止正确实施的歧义放进 questions；不依赖任何特定编程语言。\n" + context.text));
-      result.summary = checkedText(plan.summary, "summary", context.evidence);
-      result.questions = stringList(plan.questions, "questions").map((question) => checkedText(question, "question", context.evidence));
-      const reads = parseReads(plan.readFiles, index, cfg.maxReadFiles);
-      atomicWrite(path.join(directory, "plan.json"), JSON.stringify(plan, null, 2));
-      if (result.questions.length) {
+        '"readFiles":[{"id":"root/src/x.ts","startLine":1,"endLine":100}],"keywords":["identifier"],"questions":[]}。' +
+        `${READ_PLAN_RULES}只有阻止正确实施、且读代码也无法解决的歧义才放进 questions；读了文件就能确认的事项请把文件放进 readFiles，不要提问。` +
+        "不依赖任何特定编程语言。\n" + context.text, (raw) => {
+        checkedText(raw.summary, "summary", context.evidence);
+        for (const question of stringList(raw.questions, "questions")) checkedText(question, "question", context.evidence);
+      });
+      // 发布核对后的文本（方括号里只留已核对的引用）；plan.json 仍保存模型输出的原始记录。
+      result.summary = checkedText(plan.raw.summary, "summary", context.evidence);
+      const planQuestions = stringList(plan.raw.questions, "questions").map((question) => checkedText(question, "question", context.evidence));
+      atomicWrite(path.join(directory, "plan.json"), JSON.stringify(plan.raw, null, 2));
+      // 计划阶段的疑问往往是“读了某文件才能确认”。只要模型同时选了补读文件，就先补读，
+      // 由读过材料的下一步决定是给出编辑还是继续提问；没有任何补读可做时才在这里停下。
+      if (planQuestions.length && !plan.reads.length) {
+        result.questions = planQuestions;
         await scenario.verify();
         result.status = "needs-clarification";
         return result;
       }
-      const expanded = await ragContext(index, requirement, cfg, reads, options);
+      const expanded = await ragContext(index, requirement, cfg, plan.reads, { ...options, searchTerms: plan.keywords });
+      noteDroppedReads(expanded.trace, plan.dropped);
       const finalMemoryHash = scenario.selectedMemoryHash();
       rememberMemoryHash(finalMemoryHash);
       const finalFeedback = finalMemoryHash === firstMemoryHash ? currentFeedback : "";
       atomicWrite(path.join(directory, "retrieval.json"), JSON.stringify([context.trace, expanded.trace], null, 2));
       // 补读后的模型请求从最新材料重新分析，不携带可能吸收失效记忆的旧 summary 或草稿。
-      const raw = await model(`${modelInstructions(cfg)}\n需求：${requirement}\n${finalFeedback}` +
+      const drafted = await validatedModelOutput(model, cfg, `${modelInstructions(cfg)}\n需求：${requirement}\n${finalFeedback}` +
         '现在产出可审查的真实代码编辑。返回 {"summary":"改动说明","edits":[{"file":"root/src/x.ts",' +
         '"operation":"replace","search":"精确原文","replace":"完整替换文本","reason":"修改依据",' +
         '"evidence":["F:root/src/x.ts"]}],"questions":[]}。\n' +
         "replace 的 search 必须唯一精确匹配（包括空格）；create 用空 search 和完整新文件；delete 的 search 是完整原文件、replace 为空。" +
         "不要省略实现、不要伪代码；优先小范围替换；保留项目风格，必要时同时修改或新增测试。" +
-        "路径必须使用地图的仓库ID前缀。不允许新增运行命令，只返回代码。材料不足就返回 questions，勿猜。\n" + expanded.text);
-      proposal = parseProposal(raw, index, cfg, expanded.evidence);
+        "路径必须使用地图的仓库ID前缀。不允许新增运行命令，只返回代码。材料不足就返回 questions，勿猜。\n" + expanded.text, (raw) => {
+        // 编辑能否在原文上精确落位也在这里校验：search 不唯一或不匹配时，模型可以按具体意见修正一次。
+        const parsed = parseProposal(raw, index, cfg, expanded.evidence);
+        return { proposal: parsed, changes: parsed.questions.length ? undefined : materializeEdits(index, parsed.edits) };
+      });
+      proposal = drafted.proposal;
       result.summary = proposal.summary; result.questions = proposal.questions;
       atomicWrite(path.join(directory, "proposal.json"), JSON.stringify(proposal, null, 2));
       if (proposal.questions.length) {
@@ -250,7 +264,7 @@ async function developAttempt(index: ProjectIndex, cfg: ProjectConfig, requireme
         result.status = "needs-clarification";
         return result;
       }
-      const changes = materializeEdits(index, proposal.edits);
+      const changes = drafted.changes!;
       await external?.verify();
       await scenario.verify();
       const created = [...changes.keys()].filter((id) => !index.files.some((f) => f.id === id));

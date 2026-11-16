@@ -4,8 +4,8 @@
  * Java 对照：本模块相当于应用服务层，协调源码排序、可选外部资料和原生记忆排序，
  * 最后交给 context.ts 装配上下文；不修改源码、知识审核决定或工程事件。
  */
-import { sourceChunks, lexicalChunks, type RankedChunk } from "./chunks";
-import { assembleContext, prepareMemoryContext, retrievalScope, type ContextBundle, type ReadRequest, type RetrievalOptions, type RetrievalTrace } from "./context";
+import { sourceChunks, type RankedChunk } from "./chunks";
+import { assembleContext, prepareMemoryContext, rankSourceChunks, retrievalScope, type ContextBundle, type ReadRequest, type RetrievalOptions, type RetrievalTrace } from "./context";
 import type { ProjectConfig, ProjectIndex } from "./types";
 import { searchVectors } from "./vector-store";
 import { graphConfig, graphNeighbors, projectGraph } from "./graph";
@@ -80,7 +80,7 @@ export async function ragContext(
   scenarioSession.assertCurrent(index, cfg, query);
   options = { ...options, scenarioSession, memoryEligibility: undefined };
   const { chunks, oversizedLines } = sourceChunks(index);
-  const lexical = lexicalChunks(chunks, query);
+  const lexical = rankSourceChunks(chunks, query, options);
   const externalSession = options.externalSession ?? createExternalSession(index, cfg, options.task ?? "ask");
   if (externalSession) {
     const seeds = options.priorityFiles?.length

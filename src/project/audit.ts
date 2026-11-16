@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { assertIndexedBaseline, BaselineError, curatedFingerprint, fingerprint } from "./baseline";
 import { domainFingerprint } from "./domain-store";
-import { checkedEvidence, checkedText, jsonObject, modelInstructions, parseReads, stringList, textField } from "./model";
+import { checkedEvidence, checkedText, jsonObject, modelInstructions, noteDroppedReads, READ_PLAN_RULES, requestReadPlan, stringList, textField, validatedModelOutput } from "./model";
 import { atomicWrite, relativePath, validateOutput, withProjectLock } from "./paths";
 import { taskFingerprint, taskPolicy } from "./policies";
 import { ragContext } from "./rag";
@@ -153,21 +153,20 @@ export async function auditProject(index: ProjectIndex, cfg: ProjectConfig, scop
         `只审查当前基线中 ${scope} 范围；关联文件作为支持材料。审查主题：${topic}\n` +
         (changes ? `变更比较：${changes.base} → 当前工作区；仅对变更的当前文件提出发现。变更清单（受截断）：\n${JSON.stringify(changes.files).slice(0, 4000)}\n` +
           "没有提供旧版原文，不得声称已核对删除逻辑或完整版本差异。\n" : "");
-      const plan = jsonObject(await model(instructions +
-        '先找潜在风险与缺失调用方/契约/测试，返回 {"readFiles":[]}，最多一次补读。不修改代码、不执行命令。\n' + first.text));
-      const reads = parseReads(plan.readFiles, index, cfg.maxReadFiles);
-      const combinedReads = [...reads, ...(changes?.focusReads ?? [])].slice(0, cfg.maxReadFiles);
-      const context = await ragContext(index, query, cfg, combinedReads, retrievalOptions); traces.push(context.trace);
+      const plan = await requestReadPlan(model, cfg, index, instructions +
+        `先找潜在风险与缺失调用方/契约/测试，返回 {"readFiles":[],"keywords":[]}，最多一次补读。${READ_PLAN_RULES}不修改代码、不执行命令。\n` + first.text);
+      const combinedReads = [...plan.reads, ...(changes?.focusReads ?? [])].slice(0, cfg.maxReadFiles);
+      const context = await ragContext(index, query, cfg, combinedReads, { ...retrievalOptions, searchTerms: plan.keywords }); traces.push(context.trace);
+      noteDroppedReads(context.trace, plan.dropped);
       atomicWrite(path.join(directory, "retrieval.json"), JSON.stringify(traces, null, 2));
       if (!context.files.some((id) => scopeFiles.has(id))) throw new Error("补读耗尽范围内源码预算，请缩小审查范围或减少补读");
-      const output = await model(instructions +
+      const result = await validatedModelOutput(model, cfg, instructions +
         '返回 {"summary":"有界审查说明","findings":[{"rule":"CORRECTNESS|SECURITY|CONTRACT|DISTRIBUTED|OPERABILITY|TESTABILITY|CONSISTENCY",' +
         '"severity":"critical|high|medium|low","title":"具体问题","trigger":"触发条件","impact":"可观察影响",' +
         '"recommendation":"建议修复","counterevidence":["已检查的反证或缺少的保护信息"],"verification":["如何复现或验证"],' +
         '"citations":[{"file":"真实文件ID","startLine":1,"endLine":1,"quote":"这些行中的精确原文"}],"evidence":["F:..."]}],' +
         '"questions":["证据不足的问题"]}。最多30条。每条必须有指定范围内的当前源码证据。无充分证据放questions。' +
-        '禁止自评置信度和声称已执行测试；不得因未发现问题断言通过。\n' + context.text);
-      const result = parseAudit(output, index, cfg, context, scopeFiles);
+        '禁止自评置信度和声称已执行测试；不得因未发现问题断言通过。\n' + context.text, (output) => parseAudit(output, index, cfg, context, scopeFiles));
       result.questions = [...new Set([...result.questions, ...context.trace.unavailable.filter((note) => note.startsWith("外部"))])];
       await verify();
       const report = { ...result, external: external?.summary(), coverage: coverage(index, context, scopeFiles), assessment: "review-required", reviewPolicy: policy.fingerprint,

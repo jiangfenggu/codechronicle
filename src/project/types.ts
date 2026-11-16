@@ -630,6 +630,15 @@ export interface ProjectConfig {
   contextChars: number;
   maxReadFiles: number;
   maxRepairAttempts?: number;
+  /** 模型输出未通过本地校验时带校验意见重试的次数，0～2，缺省 1；与验证失败后的修复重试无关。 */
+  maxFormatRetries?: number;
+  /**
+   * 相关度截断比例，0～1。排名靠后的补位片段得分低于“最高分 × 该比例”时不再放进上下文；
+   * 显式补读、范围文件、图邻居和关键词命中不受影响。缺省或 0 表示不截断（填满预算，原行为）。
+   */
+  contextRelevance?: number;
+  /** 计划阶段（让模型选补读文件和关键词）使用的上下文字符预算；缺省与 contextChars 相同。 */
+  planContextChars?: number;
   rag?: RagConfig;
   /** 场景使用策略，不提供记忆整理或团队权限。 */
   memoryGovernance?: MemoryGovernanceConfig;

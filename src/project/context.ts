@@ -6,7 +6,7 @@ import type { SourceVectorReceipt } from "./vector-namespace-identity";
 import type { MemoryRetrievalResult, MemoryRetrievalTrace, ProjectConfig, ProjectIndex, RetrievalRepositoryScope, SourceFile } from "./types";
 import { knowledgeContext } from "./knowledge";
 import { acceptedKnowledgeContext } from "./domain-store";
-import { lexicalChunks, sourceChunks, terms as tokenize, type RankedChunk, type SourceChunk } from "./chunks";
+import { boostExactTerms, lexicalChunks, sourceChunks, terms as tokenize, type RankedChunk, type SourceChunk } from "./chunks";
 import { hash } from "./paths";
 import { taskPolicy } from "./policies";
 import type { GraphHint } from "./graph";
@@ -56,6 +56,8 @@ export interface RetrievalTrace {
   unavailable: string[];
   historyIncomplete: string[];
   serviceHints: { from: string; to: string; reason: string }[];
+  /** 本轮追加到源码词法排序的关键词；来自模型计划，只是排序线索。 */
+  searchTerms?: string[];
   experiences?: { evidence: string[]; repositories: string[]; budget: number };
   /** 已通过资格及排名门槛但超出正文字符预算的记忆；不混同零分或条数上限。 */
   memoryBudgetOmitted?: string[];
@@ -87,6 +89,46 @@ export interface RetrievalOptions {
   memoryEligibility?: MemoryEligibility;
   /** 明确选择本地同步词法诊断，仍执行全部场景门禁；不会调用向量服务。 */
   lexicalOnly?: boolean;
+  /**
+   * 计划阶段给出的检索关键词，只追加到源码词法排序的查询里（例如把中文问题对应到英文标识符）。
+   * 不改变场景输入、记忆资格、提交历史排序或可引用的证据范围；固定评测边界下不接受。
+   */
+  searchTerms?: readonly string[];
+  /** 计划阶段使用：文件地图列出更多文件和每个文件的更多符号及行号，便于模型按符号选择补读范围。 */
+  detailedMap?: boolean;
+}
+
+/**
+ * 计划阶段的配置：只缩小上下文字符预算，其余字段不变。
+ * 计划请求只需要文件地图和少量最相关片段来选补读范围，不必发送整份上下文。
+ */
+export function planConfig(cfg: ProjectConfig): ProjectConfig {
+  const budget = cfg.planContextChars;
+  return budget === undefined || budget >= cfg.contextChars ? cfg : { ...cfg, contextChars: budget };
+}
+
+/**
+ * 源码词法排序实际使用的查询文本。
+ * @param query 原始任务输入，场景会话和记忆检索始终使用它。
+ * @param options 可能带有计划阶段关键词的检索选项。
+ * @returns 无关键词时就是原查询；有关键词时在其后追加，原查询的词仍全部参与排序。
+ */
+export function lexicalQuery(query: string, options: Pick<RetrievalOptions, "searchTerms" | "boundary"> = {}): string {
+  if (!options.searchTerms?.length) return query;
+  if (options.boundary) throw new Error("受限检索不接受模型提供的检索关键词");
+  return `${query}\n${options.searchTerms.join(" ")}`;
+}
+
+/**
+ * 源码片段的词法排序：BM25，加上计划关键词的原文命中加分。
+ * @param chunks sourceChunks 的结果。
+ * @param query 原始任务输入。
+ * @param options 可能带有计划阶段关键词；没有关键词时结果与 lexicalChunks(chunks, query) 完全相同。
+ * @returns 按相关度降序的片段。
+ */
+export function rankSourceChunks(chunks: SourceChunk[], query: string, options: Pick<RetrievalOptions, "searchTerms" | "boundary"> = {}): RankedChunk[] {
+  const ranked = lexicalChunks(chunks, lexicalQuery(query, options));
+  return options.searchTerms?.length ? boostExactTerms(ranked, options.searchTerms) : ranked;
 }
 
 /** 增强模式采用固定观察计划，避免记忆预算反过来改变用来证明条件的文件范围。 */
@@ -100,11 +142,60 @@ const sourceObservations = new WeakMap<MemoryEligibility, SourceObservationPlan>
 const spanKey = (file: string, start: number, end: number): string => `${file}:${start}:${end}`;
 const boundaryHash = (boundary?: RetrievalBoundary): string => hash(JSON.stringify(boundary ?? null));
 
+type HistoryEntry = ProjectIndex["history"][string]["entries"][number];
+interface HistoryRank { repo: string; entry: HistoryEntry; score: number }
+/** 一条提交参与排名的全部输入：得分取决于标题、正文、diff 和文件路径，同分时按日期。 */
+interface HistoryInput { repo: string; entry: HistoryEntry; subject: string; body: string; diff: string; paths: string; date: string }
+/** 每个 history 对象最近几次查询的前六条提交，连同当时的全部排名输入。 */
+interface HistoryMemo { inputs: HistoryInput[]; byQuery: Map<string, HistoryRank[]> }
+const historyMemo = new WeakMap<ProjectIndex["history"], HistoryMemo>();
+
+/**
+ * 按查询词命中数给提交排序并取前六条。
+ * 一次任务会对同一索引和同一问题装配多轮上下文（观察、正式装配、补读后重装），
+ * 而每轮都要给全部提交正文和 diff 分词；结果按 history 对象与查询文本复用。
+ * 复用前逐条核对排名用到的全部输入（字符串未被替换时只是引用比较），
+ * 所以即使有调用方原地改写某条提交，也会重新计算而不是返回旧排名。
+ * @param index 当前索引；只读取 history。
+ * @param query 本轮检索问题。
+ * @returns 与逐轮计算相同顺序的前六条（含零分项，由调用方跳过）。
+ */
+function rankedHistory(index: ProjectIndex, query: string): HistoryRank[] {
+  const inputs = Object.entries(index.history).flatMap(([repo, h]) => h.entries.map((entry): HistoryInput => ({ repo, entry,
+    subject: entry.subject, body: entry.body, diff: entry.diff, paths: entry.files.map((f) => f.path).join(" "), date: entry.date })));
+  let memo = historyMemo.get(index.history);
+  if (!memo || memo.inputs.length !== inputs.length || memo.inputs.some((old, i) => {
+    const now = inputs[i]!;
+    return old.repo !== now.repo || old.entry !== now.entry || old.subject !== now.subject || old.body !== now.body ||
+      old.diff !== now.diff || old.paths !== now.paths || old.date !== now.date;
+  })) {
+    memo = { inputs, byQuery: new Map() };
+    historyMemo.set(index.history, memo);
+  }
+  const cached = memo.byQuery.get(query);
+  if (cached) return cached;
+  const words = terms(query);
+  const ranked = inputs.map(({ repo, entry, subject, body, diff, paths }): HistoryRank => {
+    // 只记录命中的查询词，不为每条提交的全部词建集合；得分仍是“出现在该提交中的查询词个数”。
+    const hits = new Set<string>();
+    for (const token of tokenize(`${subject}\n${body}\n${diff}\n${paths}`)) if (words.has(token)) hits.add(token);
+    return { repo, entry, score: hits.size };
+  });
+  ranked.sort((a, b) => b.score - a.score || b.entry.date.localeCompare(a.entry.date));
+  const top = ranked.slice(0, 6);
+  // 只保留最近的少量查询，长驻服务不会随问题数量无界增长。
+  if (memo.byQuery.size >= 8) memo.byQuery.delete(memo.byQuery.keys().next().value!);
+  memo.byQuery.set(query, top);
+  return top;
+}
+
 /** 范围在观察和最终装配处都复核，避免补读、排名或缓存资格绕过集合交集。 */
 function bounded(index: ProjectIndex, ranked: RankedChunk[], reads: ReadRequest[], options: RetrievalOptions): RankedChunk[] {
   const boundary = options.boundary;
   if (!boundary) return ranked;
   if (options.graph || options.externalSession || options.externalMaterial) throw new Error("受限检索不接受图或外部材料");
+  // 直接传入已排序片段的调用方不经过 lexicalQuery；固定评测边界在这里同样拒绝模型给出的排序线索。
+  if (options.searchTerms?.length) throw new Error("受限检索不接受模型提供的检索关键词");
   const allows = (id: string) => boundary.files.includes(id) &&
     index.files.some(file => file.id === id && boundary.repositories.includes(file.repo));
   if (reads.some(read => !allows(read.id)) || options.priorityFiles?.some(id => !allows(id))) throw new Error("受限检索源码范围不符");
@@ -164,6 +255,26 @@ function requestedChunks(index: ProjectIndex, reads: ReadRequest[]): RankedChunk
 }
 
 /**
+ * 模型点名要补读的文件里，包含计划关键词原文、却落在它所选行范围之外的片段。
+ *
+ * 模型只能对着文件地图（每个文件几个符号）盲选行范围，常见情况是文件选对了、行号没选中。
+ * 它同时给出的标识符在该文件中的原文位置，正是它想读的内容；这些片段先于大段补读入选，
+ * 避免被补读耗尽预算。按“命中的最稀有关键词”优先，最多 6 个片段；没有关键词时为空。
+ * @param candidates 已带关键词命中信息的候选排名。
+ * @param reads 模型的显式补读请求。
+ * @returns 标记为 keyword-in-requested-file 的片段，按稀有度和命中总分降序。
+ */
+function keywordHitsInReads(candidates: RankedChunk[], reads: ReadRequest[]): RankedChunk[] {
+  if (!reads.length) return [];
+  const covered = (item: RankedChunk) => reads.some((read) => read.id === item.chunk.file.id &&
+    (read.startLine ?? 1) <= item.chunk.startLine && (read.endLine ?? Infinity) >= item.chunk.endLine);
+  const files = new Set(reads.map((read) => read.id));
+  return candidates.filter((item) => item.keyword && files.has(item.chunk.file.id) && !covered(item))
+    .sort((a, b) => b.keyword!.rarest - a.keyword!.rarest || b.keyword!.total - a.keyword!.total)
+    .slice(0, 6).map((item) => ({ ...item, reason: "keyword-in-requested-file" }));
+}
+
+/**
  * 在总预算内装配用户规范、K/X 记忆、源码和历史，输出可核对的读取轨迹。
  *
  * @param index 当前源码与 Git 证据索引。
@@ -204,13 +315,19 @@ function assembleContextInternal(index: ProjectIndex, query: string, cfg: Projec
     .map((r) => ({ ...r, reason: "static-graph-neighbor" }));
   const externalChunks = requestedChunks(index, [...new Set(options.externalMaterial?.hints.map((hint) => hint.file) ?? [])].map((id) => ({ id })))
     .map((r) => ({ ...r, reason: "external-code-hint-local-read" }));
-  const selected = [...requestedChunks(index, reads), ...scopeChunks, ...externalChunks, ...(scopeChunks.length ? [] : candidates.slice(0, 1)),
-    ...graphChunks, ...candidates.slice(0, 3), ...hinted, ...candidates];
+  // 相关度截断只作用于最后的补位候选：得分远低于最高分的片段多半只是碰巧含有常见词，
+  // 填进去既花钱又稀释材料。前 8 个有分片段始终保留；未配置比例时保持“填满预算”的原行为。
+  const relevance = cfg.contextRelevance ?? 0, floor = (candidates[0]?.score ?? 0) * relevance;
+  const fill = relevance > 0 ? candidates.filter((item, position) => item.score > 0 && (position < 8 || item.score >= floor)) : candidates;
+  const selected = [...keywordHitsInReads(candidates, reads), ...requestedChunks(index, reads), ...scopeChunks, ...externalChunks, ...(scopeChunks.length ? [] : candidates.slice(0, 1)),
+    ...graphChunks, ...candidates.slice(0, 3), ...hinted, ...fill];
   const trace: RetrievalTrace = { version: 1, queryHash: hash(query), policy: policy.fingerprint,
     strategy: embedding ? "bm25+embedding-rrf" : "bm25", totalChunks, candidateChunks: candidates.length, oversizedLines,
     selected: [], contextChars: 0, budget: cfg.contextChars, unavailable: [],
     historyIncomplete: Object.entries(index.history).filter(([, h]) => !h.complete).map(([repo]) => repo), serviceHints: links,
+    ...(options.searchTerms?.length ? { searchTerms: [...options.searchTerms] } : {}),
     ...(embedding ? { embedding } : {}), ...(options.graph ? { graph: options.graph } : {}) };
+  if (fill.length < candidates.length) trace.unavailable.push(`${candidates.length - fill.length} low-relevance candidates skipped by contextRelevance=${relevance}`);
   if (totalChunks > limit) trace.unavailable.push(`${totalChunks - limit} chunks outside the final candidate limit; full-corpus vector search remains available when configured`);
   if (options.graph?.truncated) trace.unavailable.push("static graph neighbor expansion limit reached");
   if (oversizedLines) trace.unavailable.push(`${oversizedLines} source lines exceed 8000 characters and were not read`);
@@ -273,8 +390,10 @@ function assembleContextInternal(index: ProjectIndex, query: string, cfg: Projec
   const seenMap = new Set<string>();
   for (const { chunk } of ranked) {
     const file = chunk.file; if (seenMap.has(file.id)) continue; seenMap.add(file.id);
-    const row = `${file.id}: ${file.language}; ${file.symbols.slice(0, 4).map((s) => `${s.name}:L${s.line}`).join(",")}\n`;
-    if (map.length + row.length > Math.min(8000, cfg.contextChars * 0.1)) break;
+    // 详细地图只给排名靠前的文件列出更多符号；其余文件仍是四个符号的简表。
+    const detailed = options.detailedMap && seenMap.size <= 30;
+    const row = `${file.id}: ${file.language}; ${file.symbols.slice(0, detailed ? 40 : 4).map((s) => `${s.name}:L${s.line}`).join(",")}\n`;
+    if (map.length + row.length > (options.detailedMap ? Math.min(20000, cfg.contextChars * 0.45) : Math.min(8000, cfg.contextChars * 0.1))) break;
     map += row;
   }
   add(map);
@@ -302,13 +421,7 @@ function assembleContextInternal(index: ProjectIndex, query: string, cfg: Projec
     options.externalSession?.useHints(external.hints.filter((hint) => fileIds.has(hint.file)));
     options.externalSession?.requireContext(external, trace.external?.sources ?? [], fileIds);
   }
-  const words = terms(query);
-  const history = (options.boundary ? [] : Object.entries(index.history)).flatMap(([repo, h]) => h.entries.map((entry) => {
-    const tokens = terms(`${entry.subject}\n${entry.body}\n${entry.diff}\n${entry.files.map((f) => f.path).join(" ")}`);
-    return { repo, entry, score: [...words].filter((word) => tokens.has(word)).length };
-  }));
-  history.sort((a, b) => b.score - a.score || b.entry.date.localeCompare(a.entry.date));
-  for (const { repo, entry, score } of history.slice(0, 6)) {
+  for (const { repo, entry, score } of options.boundary ? [] : rankedHistory(index, query)) {
     if (!score) continue;
     const id = `C:${repo}:${entry.sha}`;
     if (add(`\n[${id}] ${entry.date} ${entry.subject}\n${entry.body.slice(0, 1200)}\n${entry.diff.slice(0, 2400)}\n（历史节选；不能证明当前有效）\n`)) evidence.add(id);
@@ -414,7 +527,7 @@ export function assembleContext(index: ProjectIndex, query: string, cfg: Project
 export function projectContext(index: ProjectIndex, query: string, cfg: ProjectConfig, reads: ReadRequest[] = [],
   options: RetrievalOptions = {}): ContextBundle {
   const { chunks, oversizedLines } = sourceChunks(index);
-  return assembleContext(index, query, cfg, reads, lexicalChunks(chunks, query), chunks.length, oversizedLines, options);
+  return assembleContext(index, query, cfg, reads, rankSourceChunks(chunks, query, options), chunks.length, oversizedLines, options);
 }
 
 /**

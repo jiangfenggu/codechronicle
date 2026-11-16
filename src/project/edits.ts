@@ -1,4 +1,4 @@
-import { checkedEvidence, checkedText, jsonObject, stringList, textField } from "./model";
+import { checkedEvidence, checkedText, jsonObject, ModelOutputError, stringList, textField } from "./model";
 import { relativePath } from "./paths";
 import { excluded } from "./scan";
 import type { ProjectConfig, ProjectIndex } from "./types";
@@ -62,7 +62,9 @@ export function materializeEdits(index: ProjectIndex, edits: CodeEdit[]): Map<st
     } else {
       if (typeof before !== "string" || !e.search.length) throw new Error(`编辑缺少原文: ${e.file}`);
       const at = before.indexOf(search);
-      if (at < 0 || before.indexOf(search, at + 1) >= 0) throw new Error(`search 必须唯一且精确匹配: ${e.file}`);
+      if (at < 0 || before.indexOf(search, at + 1) >= 0) throw new ModelOutputError(`search 必须唯一且精确匹配: ${e.file}`, at < 0
+        ? `${e.file} 的某条 replace 编辑里，search 在该文件原文中找不到。search 必须从材料里逐字复制，包括缩进、空格和标点，不能改写或省略。`
+        : `${e.file} 的某条 replace 编辑里，search 在该文件中出现多次。请加长 search，带上相邻的行，使它只匹配一处。`);
       if (search === replacement) throw new Error(`无变化编辑: ${e.file}`);
       changed.set(e.file, before.slice(0, at) + replacement + before.slice(at + search.length));
     }

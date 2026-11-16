@@ -432,8 +432,17 @@ export function inspectArtifactReferences(root: string, projectId: string, files
       // 已由完整模块锚点证明的源码只保留原文，不把README相对链接或代码里的路径示例当输出产物。
       // 若同一对象也是历史curated说明，仍继续解析，不能以源码角色取消人工引用保护。
       if (objectRoles.sourceText.has(file.path) && !objectRoles.curatedText.has(file.path)) continue;
+      // develop 产物里的补丁是相对源码快照的 diff 原文：整体保留，不按输出目录解释其中出现的路径。
+      if (/^reviews\/[^/]+\/patches\/[^/]+\.patch$/.test(file.path)) { file.protected = true; file.reasons.push("review-patch-retained"); continue; }
       if (/\.(json|md|txt)$/.test(file.path) || file.path === "curated.md") {
         const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        // 计划和提案是模型输出的原文记录（实施分析、补读范围、编辑内容）。其中的 file/path 指向源码，
+        // 代码片段里也可能出现形似输出路径的字符串；它们是数据而不是产物依赖，只要求是 JSON 对象并原样保留。
+        if (/^reviews\/[^/]+\/(plan|proposal)\.json$/.test(file.path)) {
+          const raw: unknown = JSON.parse(text);
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("review-model-output-invalid");
+          file.protected = true; file.reasons.push("review-model-output-retained"); continue;
+        }
         if (!file.path.endsWith(".json")) {
           for (const match of text.matchAll(/rag\/vectors\/[a-f0-9]{64}\/[a-f0-9]{64}\.json/g)) edge(file.path, match[0], "retained-text-reference");
           for (const match of text.matchAll(/!?\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\)/g)) {

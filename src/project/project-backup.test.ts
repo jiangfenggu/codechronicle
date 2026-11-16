@@ -16,6 +16,7 @@ import { planProjectBackup, runProjectBackup, inspectProjectBackup, loadComplete
 import { planProjectRestore, runProjectRestore } from "./project-restore";
 import { hash } from "./paths";
 import { projectMain } from "./cli";
+import { developProject } from "./review";
 import { acquireLock } from "./lock";
 import { startProjectServer } from "./server";
 import { parseBackupManifest, parseBackupPlan, parseRestorePlan } from "./project-backup-validation";
@@ -214,6 +215,39 @@ test("full backup preserves normal review .git storage but rejects external Git 
   const result = await backup(f); assert.ok(loadCompleteBackup(result.directory).manifest.files.some(file => file.path.endsWith(".git/hooks/pre-commit")));
   fs.mkdirSync(path.join(git, "objects/info"), { recursive: true }); fs.writeFileSync(path.join(git, "objects/info/alternates"), "../outside");
   assert.throws(() => plan(f, "full-output", "-bad"), /外部对象/);
+}));
+
+test("develop 产物（计划、提案、补丁、验证副本）不阻断盘点与备份，恢复后逐字节一致；损坏的计划文件仍阻断", async () => fixture(async f => {
+  // 模型输出里带有形似输出路径的 file/path 字段和代码片段：它们是数据，不能被当成缺失的产物依赖。
+  let calls = 0;
+  const result = await developProject(f.index, f.cfg, "sample 返回 43", async () => ++calls === 1
+    ? JSON.stringify({ summary: "修改返回值，参考 runs/unknown/answer.md 这样的路径文本", readFiles: [{ id: "root/example.py" }], keywords: ["sample"], questions: [] })
+    : JSON.stringify({ summary: "返回 43", questions: [], edits: [{ file: "root/example.py", operation: "replace", search: "return 42", replace: "return 43  # knowledge/missing.json",
+      reason: "需求", evidence: ["F:root/example.py"] }] }));
+  assert.equal(result.status, "unverified", result.error);
+  const relative = path.relative(f.cfg.output, result.directory).split(path.sep).join("/");
+  for (const name of ["plan.json", "proposal.json", "patches/root.patch", "workspace/root/example.py"]) assert.ok(fs.existsSync(path.join(result.directory, name)), name);
+
+  const inspection = inspectProjectStorage(f.cfg);
+  // 验证副本里的 .git 仍按原规则只在 full-output 备份中整体保留，盘点如实报告它不可解释。
+  assert.deepEqual(inspection.blockers.filter(blocker => !blocker.startsWith("opaque-git-storage:") && !blocker.startsWith("opaque-retained-format:") && blocker !== "verification-incomplete"), []);
+  assert.ok(!inspection.blockers.some(blocker => blocker.includes("/plan.json") || blocker.includes("/proposal.json") || blocker.includes("/patches/")));
+
+  const saved = await backup(f), manifest = loadCompleteBackup(saved.directory).manifest;
+  for (const name of ["plan.json", "proposal.json", "patches/root.patch", "workspace/root/example.py", "retrieval.json", "manifest.json"]) {
+    assert.ok(manifest.files.some(file => file.path === `${relative}/${name}`), name);
+  }
+  const restore = planProjectRestore({ backup: saved.directory, output: path.join(f.directory, "restore-plan") });
+  const restored = await runProjectRestore({ plan: restore.directory, expectedHash: restore.planHash, output: path.join(f.directory, "restored") });
+  for (const name of ["plan.json", "proposal.json", "patches/root.patch"]) {
+    assert.deepEqual(fs.readFileSync(path.join(restored.directory, relative, name)), fs.readFileSync(path.join(result.directory, name)), name);
+  }
+  // 放宽的只是“把模型输出里的路径当依赖”，不是格式：不是 JSON 对象的计划文件仍然阻断。
+  for (const bad of ["[1,2]", "{\"truncated\":"]) {
+    fs.writeFileSync(path.join(result.directory, "plan.json"), bad);
+    assert.ok(inspectProjectStorage(f.cfg).blockers.some(blocker => blocker === `retained-reference-unverified:${relative}/plan.json`), bad);
+    assert.throws(() => plan(f, "full-output", `-bad-${bad.length}`), /引用闭包不完整/);
+  }
 }));
 
 test("backup sanitized config never stores command arguments, endpoints or environment credential values", async () => fixture(async f => {

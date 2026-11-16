@@ -5,7 +5,7 @@ import { atomicWrite, hash, validateOutput, withProjectLock } from "./paths";
 import { scanProject } from "./scan";
 import { updateHistory } from "./history";
 import type { ProjectConfig, ProjectIndex } from "./types";
-import { assertLiveBaseline, fingerprint } from "./baseline";
+import { assertLiveBaseline, fingerprint, indexReadLimit } from "./baseline";
 import { publishKnowledge } from "./knowledge";
 import { projectGraph, renderGraph } from "./graph";
 import { resolveSemanticGraph } from "./semantic-service";
@@ -135,7 +135,14 @@ export async function buildProjectIndexLocked(cfg: ProjectConfig, options: { com
     atomicWrite(path.join(cfg.output, "graph", "code-graph.mmd"), renderGraph(graph).mermaid);
     atomicWrite(path.join(cfg.output, "knowledge.md"), renderKnowledge(index));
     atomicWrite(path.join(cfg.output, "omissions.json"), JSON.stringify(index.omissions, null, 2));
-    atomicWrite(path.join(cfg.output, "index.json"), JSON.stringify(index));
+    const serialized = JSON.stringify(index);
+    atomicWrite(path.join(cfg.output, "index.json"), serialized);
+    const indexBytes = Buffer.byteLength(serialized), readable = indexReadLimit(cfg);
+    if (indexBytes > readable) {
+      // 索引本身已完整写入，CLI 任务不受影响；只提示有界读取路径会拒绝这份文件。
+      process.stderr.write(`提示：index.json 为 ${(indexBytes / 1e6).toFixed(1)} MB，超过本地工作台的读取上限 ${(readable / 1e6).toFixed(1)} MB` +
+        "（maxIndexBytes 与 64 MB 中较小者），工作台查询会返回 409。可调低 maxHistory、maxDiffChars 或缩小索引范围；上限低于 64 MB 时也可提高 maxIndexBytes。\n");
+    }
     recordCommitEvents(index, cfg);
     publishKnowledge(index, cfg);
     if (options.commitTriggers && cfg.memoryEvolution?.onIndexedCommit) {

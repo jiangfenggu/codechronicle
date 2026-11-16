@@ -26,6 +26,7 @@
   "services": [],
   "knowledgeServices": [],
   "maxRepairAttempts": 0,
+  "maxFormatRetries": 1,
   "exclude": [],
   "validation": {},
   "defaultProfile": "local",
