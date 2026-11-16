@@ -174,7 +174,7 @@ test("有限修复从原始基线重新生成，保留失败尝试且不改源�
   } finally { f.cleanup(); }
 });
 
-test("修复达到上限停止，模型格式错误不会触发额外调用", async () => {
+test("修复达到上限停止；模型格式错误只按 maxFormatRetries 带意见重试，不触发修复循环", async () => {
   const f = fixture();
   try {
     f.cfg.maxRepairAttempts = 1;
@@ -187,7 +187,11 @@ test("修复达到上限停止，模型格式错误不会触发额外调用", as
     });
     assert.equal(result.status, "validation-failed"); assert.equal(calls, 4);
     calls = 0;
+    // 缺省允许一次带校验意见的格式重试；它与 maxRepairAttempts 的验证修复无关，不会放大成修复循环。
     const failed = await developProject(index, f.cfg, "value改为3", async () => { calls++; return "invalid"; });
-    assert.equal(failed.status, "failed"); assert.equal(calls, 1);
+    assert.equal(failed.status, "failed"); assert.equal(calls, 2);
+    calls = 0;
+    const strict = await developProject(index, { ...f.cfg, maxFormatRetries: 0 }, "value改为3", async () => { calls++; return "invalid"; });
+    assert.equal(strict.status, "failed"); assert.equal(calls, 1);
   } finally { f.cleanup(); }
 });

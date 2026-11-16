@@ -56,6 +56,9 @@ function database(cfg: ProjectConfig): DatabaseSync {
   } catch { db.close(); throw new Error("本地派生向量数据库损坏或版本不兼容，请移开rag/vectors.sqlite后重建"); }
 }
 
+/** 向量维度与已存索引不一致：需要操作者更换模型或清理派生缓存，原样上抛而不归并为通用失败。 */
+export class VectorDimensionError extends Error {}
+
 function packed(vector: number[]): Buffer {
   let norm = 0; for (const value of vector) norm += value ** 2; norm = Math.sqrt(norm);
   if (!norm || !Number.isFinite(norm)) throw new Error("无效向量长度");
@@ -116,11 +119,11 @@ async function searchVectorsUnlocked(cfg: ProjectConfig, chunks: SourceChunk[], 
       const insert = db.prepare("INSERT INTO vectors(namespace,id,input_hash,file,file_hash,start_line,end_line,dimensions,vector) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(namespace,id) DO UPDATE SET input_hash=excluded.input_hash,dimensions=excluded.dimensions,vector=excluded.vector");
       for (let j = 0; j < missing.length; j++) {
         const i = missing[j]!; const chunk = chunks[i]!; const vector = embedded.vectors[j + 1]!;
-        if (vector.length !== dimensions) throw new Error("向量维度不一致");
+        if (vector.length !== dimensions) throw new VectorDimensionError("向量维度不一致");
         insert.run(namespace, chunk.id, hash(inputs[i]!), chunk.file.id, chunk.file.hash, chunk.startLine, chunk.endLine, dimensions, packed(vector));
       }
       const mismatch = db.prepare("SELECT count(*) AS n FROM vectors WHERE namespace=? AND dimensions<>?").get(namespace, dimensions)?.n;
-      if (mismatch !== 0) throw new Error("模型向量维度已变化，请更换固定模型版本或清理派生缓存");
+      if (mismatch !== 0) throw new VectorDimensionError("模型向量维度已变化，请更换固定模型版本或清理派生缓存");
       if (projectId) syncVectorNamespace(db, projectId, namespace, identity!.configHash, generation, new Date().toISOString());
       db.exec("COMMIT");
     } catch (e) { db.exec("ROLLBACK"); throw e; }
@@ -140,7 +143,7 @@ async function searchVectorsUnlocked(cfg: ProjectConfig, chunks: SourceChunk[], 
       stats: { backend: "sqlite", search: "exact-cosine", indexedChunks: chunks.length, upserted: missing.length, removed,
         cacheHits: cached.size + embedded.cacheHits, generation, ...(identity ? { namespaceReceipt: { ...identity, generation } } : {}) } };
   } catch (e) {
-    if ((e as Error).message.includes("维度")) throw e;
+    if (e instanceof VectorDimensionError) throw e;
     throw new Error("本地向量索引更新或检索失败，请检查派生数据库、并发任务和模型维度");
   } finally { db.close(); }
 }

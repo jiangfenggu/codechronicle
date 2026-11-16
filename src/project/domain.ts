@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { atomicWrite, withProjectLock, validateOutput, hash } from "./paths";
 import { assertIndexedBaseline, curatedFingerprint, fingerprint } from "./baseline";
-import { jsonObject, modelInstructions, parseReads } from "./model";
+import { jsonObject, modelInstructions, ModelOutputError, noteDroppedReads, READ_PLAN_RULES, requestReadPlan, validatedModelOutput } from "./model";
 import { ragContext } from "./rag";
 import { taskFingerprint } from "./policies";
 import { publishKnowledge } from "./knowledge";
@@ -46,23 +46,28 @@ export async function extractKnowledge(index: ProjectIndex, cfg: ProjectConfig, 
       const first = await ragContext(index, topic, cfg, [], options);
       atomicWrite(path.join(directory, "retrieval.json"), JSON.stringify([first.trace], null, 2));
       if (!first.files.length) throw new Error("没有可用于提取知识的源码证据");
-      const plan = jsonObject(await model(`${modelInstructions(cfg)}\n主题：${topic}\n` +
-        '任务：为提取业务概念、业务规则、架构决策和接口契约选择补读文件。返回 {"readFiles":[]}。\n' + first.text));
-      const reads = parseReads(plan.readFiles, index, cfg.maxReadFiles);
-      const context = await ragContext(index, topic, cfg, reads, options);
+      const plan = await requestReadPlan(model, cfg, index, `${modelInstructions(cfg)}\n主题：${topic}\n` +
+        `任务：为提取业务概念、业务规则、架构决策和接口契约选择补读文件。返回 {"readFiles":[],"keywords":[]}。${READ_PLAN_RULES}\n` + first.text);
+      const context = await ragContext(index, topic, cfg, plan.reads, { ...options, searchTerms: plan.keywords });
+      noteDroppedReads(context.trace, plan.dropped);
       atomicWrite(path.join(directory, "retrieval.json"), JSON.stringify([first.trace, context.trace], null, 2));
-      const answer = jsonObject(await model(`${modelInstructions(cfg)}\n主题：${topic}\n` +
+      const drafts = await validatedModelOutput(model, cfg, `${modelInstructions(cfg)}\n主题：${topic}\n` +
         '提取待人工审核的知识候选。返回 {"entries":[{"kind":"concept|rule|decision|contract",' +
         '"title":"唯一清晰的标题","statement":"具体定义或约束","evidence":["F:..."],"uncertainties":[],"applicability":"current|historical"}]}。' +
         "当前适用的结论必须有F证据；纯提交证据只能标为historical。" +
         "最多20条。只引用本次读取的 F/C 证据，不引用 K；没有证据就不提取。代码中的做法不能证明未记录的决策动机。" +
-        "这是候选提取，你不能接受、驳回或修改已经确认的知识。\n" + context.text));
-      if (!Array.isArray(answer.entries) || answer.entries.length > 20) throw new Error("entries 必须是最多20条候选的数组");
-      // 模型只提供正文候选，不能借提取设置强制条件或 scope-only 授权。
-      const drafts = answer.entries.map((raw: unknown) => { assertModelMemoryDraft(raw); return parseKnowledgeDraft(raw); });
-      for (const draft of drafts) if (draft.evidence.some((e) => !/^[FC]:/.test(e) || !context.evidence.has(e))) {
-        throw new Error("候选知识引用了未读取的源码或提交证据");
-      }
+        "这是候选提取，你不能接受、驳回或修改已经确认的知识。\n" + context.text, (raw) => {
+        const answer = jsonObject(raw);
+        if (!Array.isArray(answer.entries) || answer.entries.length > 20) throw new Error("entries 必须是最多20条候选的数组");
+        // 模型只提供正文候选，不能借提取设置强制条件或 scope-only 授权。
+        const parsed = answer.entries.map((entry: unknown) => { assertModelMemoryDraft(entry); return parseKnowledgeDraft(entry); });
+        for (const draft of parsed) {
+          const unread = draft.evidence.filter((e) => !/^[FC]:/.test(e) || !context.evidence.has(e));
+          if (unread.length) throw new ModelOutputError("候选知识引用了未读取的源码或提交证据",
+            `这些 evidence 不是本次实际读取的 F/C 引用：${unread.slice(0, 8).map((e) => e.replace(/\s+/g, " ").slice(0, 160)).join("、")}。只能使用材料标题中出现过的 [F:...] 或 [C:...]。`);
+        }
+        return parsed;
+      });
       await external?.verify();
       await assertIndexedBaseline(index, cfg);
       if (human !== curatedFingerprint(cfg) || domain !== domainFingerprint(cfg)) throw new Error("人工知识在提取期间变化，请重试");

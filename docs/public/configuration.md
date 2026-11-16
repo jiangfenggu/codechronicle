@@ -79,6 +79,35 @@ This is a fragment to add to the existing `profiles` object, not a replacement f
 the whole configuration. Prepare language tools before selecting it. You can set
 `defaultProfile` to `my-workbench` once you want it on every command.
 
+## Model output retries
+
+`maxFormatRetries` (0-2, default 1) controls how often a model-assisted command asks the
+model again when its output fails local validation: malformed JSON, a citation of material
+that was not read, or an edit whose `search` text does not match the file. The retry sends
+the same material plus the specific validation message, never the rejected output. It is
+separate from `maxRepairAttempts`, which re-plans after a real validation command fails.
+Set it to `0` to fail on the first invalid output. Transport errors and timeouts are not retried here.
+
+The planning request also lets the model return `keywords`. They are only added to source
+ranking for the next retrieval round (useful when the task is written in Chinese and the
+identifiers are English) and are recorded as `searchTerms` in `retrieval.json`. They do not
+change which material may be cited. Read requests for files that are not indexed are skipped
+and listed under `unavailable` in the same trace.
+
+## Context size and cost
+
+Two optional settings reduce how much text each model request carries. Both are off unless set,
+so configurations keep the fill-the-budget behavior by default. They are experimental: in a small
+real-model trial on this repository they cut prompt text by roughly a third but answers and code
+proposals got worse (fewer expected files cited, more clarification stops). Measure on your own tasks first.
+
+- `contextRelevance` (0-1): trailing filler excerpts scoring below `top score x ratio` are left out.
+  Explicit reads, scope files, graph neighbours, keyword hits and the eight best excerpts are always kept.
+  Skipped candidates are counted under `unavailable` in `retrieval.json`.
+- `planContextChars` (4000-500000): budget for the planning request of `ask` and `develop`, which only
+  chooses files to read. That request also gets a more detailed file map (more symbols with line numbers).
+  The final request still uses `contextChars`.
+
 ## Advanced profiles and permissions
 
 Most advanced profiles preserve the previous example's disabled switches. Selecting

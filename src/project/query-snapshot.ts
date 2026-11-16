@@ -5,7 +5,7 @@
 import * as fs from "node:fs";
 import { hash, relativePath, safeJoin, validateOutput } from "./paths";
 import { assertCacheRoot, readCacheFile } from "./cache-storage";
-import { assertIndexedBaseline } from "./baseline";
+import { assertIndexedBaseline, indexReadLimit } from "./baseline";
 import { inspectStorageCompatibility } from "./storage-compatibility";
 import { WEB_DEFAULTS } from "./web-config";
 import { parseQueryIndex } from "./query-index";
@@ -164,7 +164,7 @@ export class QuerySnapshot {
         this.read(".restore-in-progress.json", 4096);
         if (!inspectStorageCompatibility(this.cfg.output, this.projectId ?? undefined).readable)
             throw new QueryError(409, "unsupported-storage-version");
-        const raw = this.json("index.json", Math.min(this.cfg.maxIndexBytes, 64000000));
+        const raw = this.json("index.json", indexReadLimit(this.cfg));
         if (raw === null && this.files.get("index.json")?.sha256 === null)
             return;
         let value: ProjectIndex;

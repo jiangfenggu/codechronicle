@@ -141,6 +141,8 @@ export function inspectSemanticGraph(index: ProjectIndex, cfg: ProjectConfig): {
 
 /**
  * 显式解析并发布不可变图。失败／partial 尝试保留；不从不完整结果自动继续执行助手。
+ * retryIncomplete 只对瞬时缺口（工具不可用、超时、失败）或工具身份变化重新分析；
+ * 输入与工具都未变的确定性缺口直接复用已发布的图，重试得到相同字节时也不再新增副本。
  * @param verify 发布前回调，调用方复核真实源码基线，不只比较内存索引。
  */
 export async function resolveSemanticGraph(index: ProjectIndex, cfg: ProjectConfig, verify: () => Promise<void>, control: AnalysisControl & { retryIncomplete?: boolean } = {}): Promise<SemanticGraph> {
@@ -161,8 +163,15 @@ export async function resolveSemanticGraph(index: ProjectIndex, cfg: ProjectConf
     try { currentTools.push((await entry.probe(config, { action: "probe" }, control.signal)).tool); }
     catch (error) { if (control.signal?.aborted || error instanceof SemanticToolError && error.category === "cancelled") throw error; }
   }
-  if (cached.graph?.status === "complete" && currentTools.length === entries.length &&
-    currentTools.every(tool => cached.graph!.providers.some(provider => JSON.stringify(provider) === JSON.stringify(tool)))) {
+  const toolsCurrent = !!cached.graph && currentTools.length === entries.length &&
+    currentTools.every(tool => cached.graph!.providers.some(provider => JSON.stringify(provider) === JSON.stringify(tool)));
+  if (cached.graph?.status === "complete" && toolsCurrent) {
+    await verify(); control.signal?.throwIfAborted(); return cached.graph;
+  }
+  // 输入摘要与实际工具身份都未变时，绑定/语法/预算类缺口重跑只会得到相同字节。
+  // 显式重试只保留给工具不可用、超时和失败这类瞬时缺口，避免每次 index 重跑全部助手并再存一份相同的图。
+  if (cached.graph?.status === "partial" && toolsCurrent && !cached.graph.files.some(file => TRANSIENT_FILE_STATUS.has(file.status))) {
+    if (config.strict) throw new Error("严格语义分析未完整完成；失败图已保留，请检查提供器、依赖及预算");
     await verify(); control.signal?.throwIfAborted(); return cached.graph;
   }
   const graph = await buildSemanticGraph(index, cfg, control);
@@ -172,6 +181,11 @@ export async function resolveSemanticGraph(index: ProjectIndex, cfg: ProjectConf
   const root = path.join(cfg.output, "graph/semantic"), relative = `${graph.basisHash}/${randomUUID()}/graph.json`;
   assertCacheRoot(root);
   const text = JSON.stringify(graph, null, 2) + "\n";
+  // 重试后仍与已发布的最近尝试逐字节相同：沿用原不可变文件和指针，不再创建第二份。
+  if (cached.status === "current" && publishedAttemptMatches(root, graph, hash(text))) {
+    if (config.strict && graph.status !== "complete") throw new Error("严格语义分析未完整完成；失败图已保留，请检查提供器、依赖及预算");
+    return graph;
+  }
   assertWritableStorage(cfg.output, cfg.projectId);
   writeSemanticRecord(root, relative, text);
   // 只登记本次独占创建的图；旧缓存命中不自动补所有权，避免把陌生文件认领为可维护材料。
@@ -182,6 +196,25 @@ export async function resolveSemanticGraph(index: ProjectIndex, cfg: ProjectConf
   writeSemanticRecord(root, "last-attempt.json", pointer);
   if (config.strict && graph.status !== "complete") throw new Error("严格语义分析未完整完成；失败图已保留，请检查提供器、依赖及预算");
   return graph;
+}
+
+/** 这些逐文件状态来自运行环境而非输入；同一输入与工具身份下重试仍可能得到不同结果。 */
+const TRANSIENT_FILE_STATUS: ReadonlySet<string> = new Set(["tool-unavailable", "timeout", "failed"]);
+
+/**
+ * 判断刚构建的图是否就是 last-attempt 已指向的那份字节。
+ * @param root 语义图缓存根目录。
+ * @param graph 本轮内存图，提供输入摘要与 basisHash 目录。
+ * @param digest 本轮序列化文本的 SHA-256。
+ * @returns 仅当指针的输入、目录和摘要全部一致时为 true；指针缺失或损坏一律视为不一致并照常发布。
+ * @remarks 调用方已通过 inspectSemanticGraph 确认指针所指文件的实际字节与摘要相符。
+ */
+function publishedAttemptMatches(root: string, graph: SemanticGraph, digest: string): boolean {
+  try {
+    const pointer = JSON.parse(readCacheFile(root, "last-attempt.json", 10000).bytes.toString("utf8")) as { inputHash?: unknown; relative?: unknown; sha256?: unknown };
+    return pointer.inputHash === graph.inputHash && pointer.sha256 === digest &&
+      typeof pointer.relative === "string" && pointer.relative.startsWith(`${graph.basisHash}/`);
+  } catch { return false; }
 }
 
 /** 新图使用自己的固定发布路径，不能放宽 E3 原有 writeCacheFile 的白名单。 */

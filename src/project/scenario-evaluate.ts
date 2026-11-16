@@ -431,8 +431,10 @@ export async function evaluateScenarios(options: { output: string; model?: Model
     for (const spec of CASES) {
       const caseDirectory = path.join(directory, spec.id), root = path.join(caseDirectory, "source");
       fs.mkdirSync(root, { recursive: true });
+      // 评测是固定的“两次调用”协议测量：每个阶段只取模型的第一次输出。
+      // 关闭格式重试，否则不合格输出会被重试掩盖，重试请求还会被计成下一阶段。
       const cfg = parseProjectConfig({ root, output: path.join(caseDirectory, "output"), projectId: "scenario-benchmark-" + spec.id,
-        contextChars: 14000, maxReadFiles: 1, graph: { enabled: false },
+        contextChars: 14000, maxReadFiles: 1, maxFormatRetries: 0, graph: { enabled: false },
         memoryGovernance: { scenario: { mode: spec.mode, maxFacts: 128, maxEntries: 2000 } } });
       const sourceText = Array.from({ length: 180 }, (_item, ordinal) => "// refund amount boundary " + ordinal).join("\n") +
         "\nexport const amount = 1;\nexport function canRefund(value) { return value > 0; }\n";

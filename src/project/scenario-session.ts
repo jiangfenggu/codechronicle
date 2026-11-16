@@ -52,6 +52,50 @@ const sorted = (values: readonly string[]): string[] => [...new Set(values)].sor
 const sessions = new WeakSet<ScenarioSession>();
 
 /**
+ * 会话创建时的索引内容快照，用来在任务期间反复确认“内存中的索引没有被改动”。
+ *
+ * 原先每次复核都把整个索引（全部源码正文与提交 diff）序列化后再算 SHA-256，一次检索要做多次，
+ * 成本随索引体积线性增长。JavaScript 字符串不可变，正文和 diff 只可能被整体替换，
+ * 所以这两类大字符串改为逐个直接比较（同一引用时是常数时间），其余字段仍取序列化摘要。
+ * 检出范围与整库摘要相同：文件增删/换序、任一元数据字段、任一正文或 diff 的变化都会不相等。
+ */
+class IndexContentSnapshot {
+  readonly #skeleton: string;
+  readonly #texts: readonly unknown[];
+  readonly #diffs: readonly unknown[];
+
+  constructor(index: ProjectIndex) {
+    this.#skeleton = IndexContentSnapshot.skeleton(index);
+    this.#texts = index.files.map((file) => file.text);
+    this.#diffs = IndexContentSnapshot.diffs(index);
+  }
+
+  /** 除正文和 diff 以外的全部字段；键的位置保持不变，只把大字符串换成空串。 */
+  private static skeleton(index: ProjectIndex): string {
+    return hash(JSON.stringify({ ...index, files: index.files.map((file) => ({ ...file, text: "" })),
+      history: Object.fromEntries(Object.entries(index.history).map(([repo, history]) =>
+        [repo, { ...history, entries: history.entries.map((entry) => ({ ...entry, diff: "" })) }])) }));
+  }
+
+  private static diffs(index: ProjectIndex): unknown[] {
+    return Object.values(index.history).flatMap((history) => history.entries.map((entry) => entry.diff));
+  }
+
+  /**
+   * @param index 会话原索引对象，或调用方传入的另一份索引。
+   * @returns 内容与创建会话时完全一致时为 true；结构异常导致无法比较时为 false。
+   */
+  matches(index: ProjectIndex): boolean {
+    try {
+      if (index.files.length !== this.#texts.length || index.files.some((file, i) => file.text !== this.#texts[i])) return false;
+      const diffs = IndexContentSnapshot.diffs(index);
+      if (diffs.length !== this.#diffs.length || diffs.some((diff, i) => diff !== this.#diffs[i])) return false;
+      return IndexContentSnapshot.skeleton(index) === this.#skeleton;
+    } catch { return false; }
+  }
+}
+
+/**
  * 单任务场景会话；只能通过 createScenarioSession 创建。
  * @remarks 私有字段保护轮次与原始引用，外部传入的结果标签或引用映射不能修改许可。
  */
@@ -70,8 +114,8 @@ export class ScenarioSession {
   readonly #scope?: ScenarioTaskScope;
   /** 初始化时的完整配置与规范内容摘要。 */
   readonly #initialConfig: string;
-  /** 初始化时完整索引 JSON 摘要，涵盖语言等 fingerprint 之外的元数据。 */
-  readonly #initialIndex: string;
+  /** 初始化时的完整索引内容快照，涵盖语言等 fingerprint 之外的元数据。 */
+  readonly #initialIndex: IndexContentSnapshot;
   /** 原明确声明语义摘要，包含仓库集合而不仅是 intent。 */
   readonly #initialDeclaration: string;
   /** 原任务明确范围及变更对象摘要。 */
@@ -118,7 +162,7 @@ export class ScenarioSession {
       scope.explicitRepositories.some((repo) => typeof repo !== "string" || !repositories.has(repo)))) throw new Error("场景任务范围包含未索引或重复仓库");
     this.#index = index; this.#cfg = cfg; this.#taskKind = taskKind; this.#inputHash = hash(input);
     this.#declaration = declaration; this.#scope = scope;
-    this.#initialConfig = this.configHash(); this.#initialIndex = hash(JSON.stringify(index));
+    this.#initialConfig = this.configHash(); this.#initialIndex = new IndexContentSnapshot(index);
     this.#initialDeclaration = scenarioDeclarationHash(declaration); this.#initialScope = hash(JSON.stringify(scope ?? null));
     this.#initialMode = scenarioGovernance(cfg).mode; this.#initialBaseline = fingerprint(index);
     this.#initialProject = index.projectId ?? projectIdentity(cfg);
@@ -152,12 +196,12 @@ export class ScenarioSession {
    */
   assertCurrent(index?: ProjectIndex, cfg?: ProjectConfig, input?: string): void {
     for(const aliases of this.#aliases)aliases.assert();
-    if (this.configHash() !== this.#initialConfig || hash(JSON.stringify(this.#index)) !== this.#initialIndex ||
+    if (this.configHash() !== this.#initialConfig || !this.#initialIndex.matches(this.#index) ||
       scenarioDeclarationHash(this.#declaration) !== this.#initialDeclaration || hash(JSON.stringify(this.#scope ?? null)) !== this.#initialScope) {
       throw new Error("场景配置、声明、范围或索引在任务期间变化，请重新运行");
     }
     verifyScenarioDeclaration(this.#declaration);
-    if (index && index !== this.#index && hash(JSON.stringify(index)) !== this.#initialIndex) throw new Error("场景索引与任务会话不符");
+    if (index && index !== this.#index && !this.#initialIndex.matches(index)) throw new Error("场景索引与任务会话不符");
     if (cfg && (cfg.root !== this.#cfg.root || cfg.output !== this.#cfg.output ||
       JSON.stringify(scenarioGovernance(cfg)) !== JSON.stringify(scenarioGovernance(this.#cfg)) ||
       JSON.stringify(cfg.services ?? []) !== JSON.stringify(this.#cfg.services ?? []))) throw new Error("场景检索配置与会话不符");

@@ -191,6 +191,40 @@ ${NAMESPACE_MAINTENANCE_HELP}
 AI支持直接API或可选命令适配器，不需要Pi。
 `;
 
+/**
+ * 专用命令的参数门禁：恰好一个命令名，选项不重复、都在白名单内且为非空字符串，必填项齐全。
+ * @param positionals parseArgs 得到的位置参数。
+ * @param names 命令行上实际出现的选项名（保留重复，用于拒绝重复传参）。
+ * @param values parseArgs 解析出的选项值。
+ * @param required 该动作必须出现的选项。
+ * @param allowed 该动作允许出现的全部选项，通常是 required 加 profile。
+ * @param message 校验失败时的固定提示；不回显参数值。
+ * @throws 任一条件不满足时抛错，发生在读取配置或文件之前。
+ */
+function exactOptions(positionals: readonly string[], names: readonly string[], values: Readonly<Record<string, unknown>>,
+  required: readonly string[], allowed: readonly string[], message: string): void {
+  if (positionals.length !== 1 || new Set(names).size !== names.length ||
+    names.some(name => !allowed.includes(name) || typeof values[name] !== "string" || !String(values[name]).trim()) ||
+    required.some(name => !names.includes(name))) throw new Error(message);
+}
+
+/**
+ * 有界读取 --entry-file 指向的 JSON 请求：限制字节数、拒绝硬链接、严格 UTF-8，并先做节点数/深度预检。
+ * @param file 操作者给出的文件路径。
+ * @param maxBytes 允许读取的最大字节数。
+ * @param maxNodes JSON 节点数上限；深度固定为 32。
+ * @param label 出现在硬链接拒绝提示中的输入名称。
+ * @returns 已解析但尚未做业务校验的 JSON 值。
+ */
+async function readEntryJson(file: string, maxBytes: number, maxNodes: number, label: string): Promise<unknown> {
+  const target = path.resolve(file), { readCacheFile } = await import("./cache-storage");
+  const bytes = readCacheFile(path.dirname(target), path.basename(target), maxBytes).bytes;
+  if (fs.lstatSync(target).nlink !== 1) throw new Error(`${label}拒绝硬链接`);
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  (await import("./contract-json-source")).parseContractJson(text, maxNodes, 32);
+  return JSON.parse(text);
+}
+
 export async function projectMain(argv: string[]): Promise<number> {
   if (argv[0]?.startsWith("storage-namespace-")) return (await import("./namespace-maintenance-cli")).namespaceMaintenanceMain(argv);
   if (["contract-snapshot", "contract-snapshot-inspect", "contract-diff", "contract-diff-inspect"].includes(argv[0] ?? "")) return (await import("./contract-diff-cli")).contractDiffMain(argv);
@@ -216,13 +250,14 @@ export async function projectMain(argv: string[]): Promise<number> {
     process.stdout.write(pkg.version + "\n"); return 0;
   }
   const action = positionals[0];
+  // 命令行上实际出现的选项名；专用命令据此拒绝重复传参和跨动作混用。
+  const optionNames: string[] = tokens.filter(token => token.kind === "option").map(token => token.name);
   if (["evolution-generation-provider", "evolution-generation-plan", "evolution-generation-run", "evolution-generation-inspect", "evolution-generation-materialize"].includes(action ?? "")) {
     const required = ["config", ...(action === "evolution-generation-plan" ? ["entry-file"] : action === "evolution-generation-provider" ? [] : ["id"]), ...(["evolution-generation-run", "evolution-generation-materialize"].includes(action!) ? ["expected-hash"] : []), ...(action === "evolution-generation-materialize" ? ["operation-id"] : [])];
-    const names = tokens.filter(t => t.kind === "option").map(t => t.name);
-    if (positionals.length !== 1 || new Set(names).size !== names.length || names.some(name => ![...required, "profile"].includes(name) || typeof values[name as keyof typeof values] !== "string" || !String(values[name as keyof typeof values]).trim()) || required.some(name => !names.includes(name as typeof names[number]))) throw new Error("受控生成命令参数缺失、重复或跨动作混用");
+    exactOptions(positionals, optionNames, values, required, [...required, "profile"], "受控生成命令参数缺失、重复或跨动作混用");
     const cfg = loadProjectConfig(values.config!, values.profile), service = await import("./generation-service"); let result;
     if (action === "evolution-generation-provider") result = { status: "ready", providerHash: (await import("./generation-validation")).generationProviderHash(cfg), execution: "read-only-no-credential-read" };
-    else if (action === "evolution-generation-plan") { const file = path.resolve(values["entry-file"]!), { readCacheFile } = await import("./cache-storage"); const bytes = readCacheFile(path.dirname(file), path.basename(file), 2000000).bytes; if (fs.lstatSync(file).nlink !== 1) throw new Error("生成请求拒绝硬链接"); const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); (await import("./contract-json-source")).parseContractJson(text, 20000, 32); result = await service.planGeneration(cfg, JSON.parse(text)); }
+    else if (action === "evolution-generation-plan") result = await service.planGeneration(cfg, await readEntryJson(values["entry-file"]!, 2000000, 20000, "生成请求"));
     else if (action === "evolution-generation-run") result = await service.runGeneration(cfg, values.id!, values["expected-hash"]!);
     else if (action === "evolution-generation-materialize") result = await (await import("./generation-materialize")).materializeGeneration(cfg, values.id!, values["expected-hash"]!, values["operation-id"]!);
     else { result = await service.inspectGeneration(cfg, values.id!); }
@@ -231,17 +266,17 @@ export async function projectMain(argv: string[]): Promise<number> {
 
   if (["evolution-candidate-plan", "evolution-candidate-review", "evolution-candidate-import", "evolution-candidate-inspect", "evolution-candidate-status"].includes(action ?? "")) {
     const fileAction = ["evolution-candidate-plan", "evolution-candidate-review", "evolution-candidate-import"].includes(action!);
-    const required = ["config", fileAction ? "entry-file" : action === "evolution-candidate-status" ? "operation-id" : "id"], names = tokens.filter(t => t.kind === "option").map(t => t.name);
-    if (positionals.length !== 1 || new Set(names).size !== names.length || names.some(name => ![...required, "profile"].includes(name) || typeof values[name as keyof typeof values] !== "string" || !String(values[name as keyof typeof values]).trim()) || required.some(name => !names.includes(name as typeof names[number]))) throw new Error("候选命令参数缺失、重复或跨动作混用");
+    const required = ["config", fileAction ? "entry-file" : action === "evolution-candidate-status" ? "operation-id" : "id"];
+    exactOptions(positionals, optionNames, values, required, [...required, "profile"], "候选命令参数缺失、重复或跨动作混用");
     const cfg = loadProjectConfig(values.config!, values.profile), service = await import("./candidate-service"); let raw: unknown;
-    if (fileAction) { const file = path.resolve(values["entry-file"]!), { readCacheFile } = await import("./cache-storage"); const bytes = readCacheFile(path.dirname(file), path.basename(file), 2000000).bytes; if (fs.lstatSync(file).nlink !== 1) throw new Error("候选请求拒绝硬链接"); const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); (await import("./contract-json-source")).parseContractJson(text, 20000, 32); raw = JSON.parse(text); }
+    if (fileAction) raw = await readEntryJson(values["entry-file"]!, 2000000, 20000, "候选请求");
     const result = action === "evolution-candidate-plan" ? await service.planCandidates(cfg, raw) : action === "evolution-candidate-review" ? await service.reviewCandidates(cfg, raw) : action === "evolution-candidate-import" ? await service.importCandidates(cfg, raw) : action === "evolution-candidate-inspect" ? await service.inspectCandidates(cfg, values.id!) : service.candidateImportStatus(cfg, values["operation-id"]!);
     process.stdout.write(JSON.stringify(result, null, 2) + "\n"); return ["conflict", "incomplete", "prepared-not-committed"].includes(result.status) ? 1 : 0;
   }
 
   if (["evolution-trigger-baseline-preview", "evolution-trigger-baseline-accept"].includes(action ?? "")) {
-    const required = ["config", "scope", "target-ref", ...(action === "evolution-trigger-baseline-accept" ? ["expected-hash", "operation-id", "note"] : [])], names = tokens.filter(t => t.kind === "option").map(t => t.name);
-    if (positionals.length !== 1 || new Set(names).size !== names.length || names.some(name => ![...required, "profile"].includes(name) || typeof values[name as keyof typeof values] !== "string" || !String(values[name as keyof typeof values]).trim()) || required.some(name => !names.includes(name as typeof names[number]))) throw new Error("提交新基线命令需完整专用参数");
+    const required = ["config", "scope", "target-ref", ...(action === "evolution-trigger-baseline-accept" ? ["expected-hash", "operation-id", "note"] : [])];
+    exactOptions(positionals, optionNames, values, required, [...required, "profile"], "提交新基线命令需完整专用参数");
     const cfg = loadProjectConfig(values.config!, values.profile), service = await import("./trigger-generation");
     const result = action === "evolution-trigger-baseline-preview" ? await service.previewTriggerGeneration(cfg, values.scope!, values["target-ref"]!) : await service.acceptTriggerGeneration(cfg, { repository: values.scope!, targetRef: values["target-ref"]!, expectedHash: values["expected-hash"]!, operationId: values["operation-id"]!, reason: values.note! });
     process.stdout.write(JSON.stringify(result, null, 2) + "\n"); return 0;
@@ -249,8 +284,7 @@ export async function projectMain(argv: string[]): Promise<number> {
 
   if (["memory-upgrade-plan", "memory-upgrade-run", "memory-upgrade-inspect"].includes(action ?? "")) {
     const required = action === "memory-upgrade-plan" ? ["config", "kind", "backup", "output"] : action === "memory-upgrade-run" ? ["plan", "expected-hash", "output"] : ["output"];
-    const allowed = [...required, ...(action === "memory-upgrade-plan" ? ["profile"] : [])], names = tokens.filter(token => token.kind === "option").map(token => token.name);
-    if (positionals.length !== 1 || new Set(names).size !== names.length || names.some(name => !allowed.includes(name) || typeof values[name as keyof typeof values] !== "string" || !String(values[name as keyof typeof values]).trim()) || required.some(name => !names.includes(name as typeof names[number]))) throw new Error("账本升级命令参数缺失、重复或跨动作混用");
+    exactOptions(positionals, optionNames, values, required, [...required, ...(action === "memory-upgrade-plan" ? ["profile"] : [])], "账本升级命令参数缺失、重复或跨动作混用");
     const service = await import("./memory-upgrade");
     const result = action === "memory-upgrade-plan" ? await service.planMemoryUpgrade({ config: values.config!, profile: values.profile, kind: values.kind!, backup: values.backup!, output: values.output! }) : action === "memory-upgrade-run" ? await service.runMemoryUpgrade({ plan: values.plan!, expectedHash: values["expected-hash"]!, output: values.output! }) : service.inspectMemoryUpgrade(values.output!);
     process.stdout.write(JSON.stringify(result, null, 2) + "\n"); return ["planned", "complete", "not-built"].includes(result.status) ? 0 : 1;
@@ -258,9 +292,7 @@ export async function projectMain(argv: string[]): Promise<number> {
 
   if (["evolution-trigger-run", "evolution-trigger-inspect", "evolution-trigger-resume"].includes(action ?? "")) {
     const required = action === "evolution-trigger-resume" ? ["config", "id", "expected-hash"] : ["config"];
-    const allowed = [...required, "profile", ...(action === "evolution-trigger-inspect" ? ["id"] : [])];
-    const names = tokens.filter(token => token.kind === "option").map(token => token.name);
-    if (positionals.length !== 1 || new Set(names).size !== names.length || names.some(name => !allowed.includes(name) || typeof values[name as keyof typeof values] !== "string" || !String(values[name as keyof typeof values]).trim()) || required.some(name => !names.includes(name as typeof names[number]))) throw new Error("提交触发参数缺失、重复或跨动作混用");
+    exactOptions(positionals, optionNames, values, required, [...required, "profile", ...(action === "evolution-trigger-inspect" ? ["id"] : [])], "提交触发参数缺失、重复或跨动作混用");
     const cfg = loadProjectConfig(values.config!, values.profile), service = await import("./commit-trigger");
     const result = action === "evolution-trigger-run" ? await service.runCommitTriggers(cfg) : action === "evolution-trigger-resume" ? await service.resumeCommitTrigger(cfg, values.id!, values["expected-hash"]!) : await service.inspectCommitTriggers(cfg, values.id);
     process.stdout.write(JSON.stringify(result, null, 2) + "\n");
@@ -268,28 +300,33 @@ export async function projectMain(argv: string[]): Promise<number> {
   }
 
   if(["evolution-semantic-review","evolution-semantic-convert","evolution-semantic-decision","evolution-semantic-status"].includes(action??"")){
-    const required=action==="evolution-semantic-status"?["config","operation-id"]:action==="evolution-semantic-decision"?["config","analysis-id","owner-ref","target-ref"]:["config","entry-file"],names=tokens.filter(t=>t.kind==="option").map(t=>t.name);
-    if(positionals.length!==1||new Set(names).size!==names.length||names.some(name=>![...required,"profile"].includes(name)||typeof values[name as keyof typeof values]!=="string"||!String(values[name as keyof typeof values]).trim())||required.some(name=>!names.includes(name as typeof names[number])))throw new Error("语义建议审核/转换需要完整专用参数");
-    const cfg=loadProjectConfig(values.config!,values.profile),service=await import("./semantic-memory-review");let raw;
-    if(values["entry-file"]){const f=path.resolve(values["entry-file"]),{readCacheFile}=await import("./cache-storage"),bytes=readCacheFile(path.dirname(f),path.basename(f),1000000).bytes;if(fs.lstatSync(f).nlink!==1)throw new Error("语义审核输入拒绝硬链接");const text=new TextDecoder("utf-8",{fatal:true}).decode(bytes);(await import("./contract-json-source")).parseContractJson(text,10000,32);raw=JSON.parse(text);}
-    const result=action==="evolution-semantic-review"?await service.reviewSemanticSuggestion(cfg,raw):action==="evolution-semantic-convert"?await service.convertSemanticSuggestion(cfg,raw):action==="evolution-semantic-status"?await service.statusSemanticConversion(cfg,values["operation-id"]!):await service.inspectSemanticDecision(cfg,values["analysis-id"]!,[values["owner-ref"]!,values["target-ref"]!]);process.stdout.write(JSON.stringify(result,null,2)+"\n");return ["reviewed","converted","observed"].includes(result.status)?0:1;
+    const required = action === "evolution-semantic-status" ? ["config", "operation-id"] : action === "evolution-semantic-decision" ? ["config", "analysis-id", "owner-ref", "target-ref"] : ["config", "entry-file"];
+    exactOptions(positionals, optionNames, values, required, [...required, "profile"], "语义建议审核/转换需要完整专用参数");
+    const cfg = loadProjectConfig(values.config!, values.profile), service = await import("./semantic-memory-review"); let raw: unknown;
+    if (values["entry-file"]) raw = await readEntryJson(values["entry-file"], 1000000, 10000, "语义审核输入");
+    // 文件内容是未经校验的 JSON；服务入口自己做完整的字段校验，这里的类型断言不代表已验证。
+    const result = action === "evolution-semantic-review" ? await service.reviewSemanticSuggestion(cfg, raw as Parameters<typeof service.reviewSemanticSuggestion>[1]) :
+      action === "evolution-semantic-convert" ? await service.convertSemanticSuggestion(cfg, raw as Parameters<typeof service.convertSemanticSuggestion>[1]) :
+      action === "evolution-semantic-status" ? await service.statusSemanticConversion(cfg, values["operation-id"]!) :
+      await service.inspectSemanticDecision(cfg, values["analysis-id"]!, [values["owner-ref"]!, values["target-ref"]!]);
+    process.stdout.write(JSON.stringify(result, null, 2) + "\n"); return ["reviewed", "converted", "observed"].includes(result.status) ? 0 : 1;
   }
   if(["evolution-semantic-provider","evolution-semantic-plan","evolution-semantic-run","evolution-semantic-inspect"].includes(action??"")){
-    const required=action==="evolution-semantic-provider"?["config"]:action==="evolution-semantic-plan"?["config","entry-file"]:action==="evolution-semantic-run"?["config","analysis-id","expected-hash"]:["config","analysis-id"],names=tokens.filter(t=>t.kind==="option").map(t=>t.name);
-    if(positionals.length!==1||new Set(names).size!==names.length||names.some(name=>![...required,"profile"].includes(name)||typeof values[name as keyof typeof values]!=="string"||!String(values[name as keyof typeof values]).trim())||required.some(name=>!names.includes(name as typeof names[number])))throw new Error("语义维护命令需要完整专用参数，不接受生成/业务执行字段");
-    const cfg=loadProjectConfig(values.config!,values.profile),service=await import("./semantic-memory");let result;
-    if(action==="evolution-semantic-provider")result={status:"ready",providerHash:(await import("./semantic-memory-validation")).semanticProviderHash(cfg),execution:"read-only-no-credential-access"};
-    else if(action==="evolution-semantic-plan"){const filename=path.resolve(values["entry-file"]!),{readCacheFile}=await import("./cache-storage"),bytes=readCacheFile(path.dirname(filename),path.basename(filename),1000000).bytes;if(fs.lstatSync(filename).nlink!==1)throw new Error("语义请求文件拒绝硬链接");const text=new TextDecoder("utf-8",{fatal:true}).decode(bytes);(await import("./contract-json-source")).parseContractJson(text,10000,32);result=await service.planSemanticMemory(cfg,JSON.parse(text));}
+    const required = action === "evolution-semantic-provider" ? ["config"] : action === "evolution-semantic-plan" ? ["config", "entry-file"] : action === "evolution-semantic-run" ? ["config", "analysis-id", "expected-hash"] : ["config", "analysis-id"];
+    exactOptions(positionals, optionNames, values, required, [...required, "profile"], "语义维护命令需要完整专用参数，不接受生成/业务执行字段");
+    const cfg = loadProjectConfig(values.config!, values.profile), service = await import("./semantic-memory"); let result;
+    if (action === "evolution-semantic-provider") result = { status: "ready", providerHash: (await import("./semantic-memory-validation")).semanticProviderHash(cfg), execution: "read-only-no-credential-access" };
+    else if (action === "evolution-semantic-plan") result = await service.planSemanticMemory(cfg, await readEntryJson(values["entry-file"]!, 1000000, 10000, "语义请求文件") as Parameters<typeof service.planSemanticMemory>[1]);
     else result=action==="evolution-semantic-run"?await service.runSemanticMemory(cfg,values["analysis-id"]!,values["expected-hash"]!):await service.inspectSemanticMemory(cfg,values["analysis-id"]!);
     process.stdout.write(JSON.stringify(result,null,2)+"\n");return ["ready","planned","complete"].includes(result.status)?0:1;
   }
   if(["term-plan","term-propose","term-revise","term-review","term-inspect"].includes(action??"")){
     const fileAction=["term-plan","term-propose","term-revise"].includes(action!);
     const required=fileAction?["config","entry-file"]:action==="term-review"?["config","term-id","revision","expected-hash","decision","note","operation-id"]:["config"],allowed=[...required,"profile",...(action==="term-inspect"?["term-id","analysis-id"]:[])];
-    const names=tokens.filter(t=>t.kind==="option").map(t=>t.name);
-    if(positionals.length!==1||new Set(names).size!==names.length||names.some(name=>!allowed.includes(name)||typeof values[name as keyof typeof values]!=="string"||!String(values[name as keyof typeof values]).trim())||required.some(name=>!names.includes(name as typeof names[number]))||action==="term-inspect"&&values["term-id"]&&values["analysis-id"])throw new Error("术语命令参数缺失、重复或跨动作混用");
-    const cfg=loadProjectConfig(values.config!,values.profile),service=await import("./terms");let raw:unknown;
-    if(fileAction){const filename=path.resolve(values["entry-file"]!),{readCacheFile}=await import("./cache-storage");const body=readCacheFile(path.dirname(filename),path.basename(filename),1000000);if(fs.lstatSync(filename).nlink!==1)throw new Error("术语请求拒绝硬链接");const text=new TextDecoder("utf-8",{fatal:true}).decode(body.bytes);(await import("./contract-json-source")).parseContractJson(text,10000,32);raw=JSON.parse(text);}
+    exactOptions(positionals, optionNames, values, required, allowed, "术语命令参数缺失、重复或跨动作混用");
+    if (action === "term-inspect" && values["term-id"] && values["analysis-id"]) throw new Error("术语命令参数缺失、重复或跨动作混用");
+    const cfg = loadProjectConfig(values.config!, values.profile), service = await import("./terms"); let raw: unknown;
+    if (fileAction) raw = await readEntryJson(values["entry-file"]!, 1000000, 10000, "术语请求");
     const result=action==="term-plan"?await service.planTerms(cfg,raw as import("./term-types").TermRequest):action==="term-propose"||action==="term-revise"?await service.proposeTerm(cfg,raw as import("./term-types").TermDraftInput,action==="term-revise"):action==="term-review"?await service.reviewTerm(cfg,{termId:values["term-id"]!,revision:Number(values.revision),expectedHash:values["expected-hash"]!,decision:values.decision as "accept"|"reject"|"revoke",note:values.note!,operationId:values["operation-id"]!}):values["analysis-id"]?await service.inspectTermCandidates(cfg,values["analysis-id"]):await service.inspectTerms(cfg,values["term-id"]);
     process.stdout.write(JSON.stringify(result,null,2)+"\n");return ["complete","committed"].includes(result.status)?0:1;
   }
@@ -297,8 +334,7 @@ export async function projectMain(argv: string[]): Promise<number> {
   if(["evolution-relation-preview","evolution-relation-save","evolution-relation-inspect","evolution-relation-review","evolution-relation-convert","evolution-relation-status"].includes(action??"")){
     const selecting=action==="evolution-relation-preview"||action==="evolution-relation-save";
     const required=selecting?["config","analysis-id","id","expected-hash","owner-ref","target-ref","action","relation",...(action==="evolution-relation-save"?["suggestion-hash"]:[])]:action==="evolution-relation-inspect"?["config","intent-id"]:action==="evolution-relation-status"?["config","operation-id"]:["config","intent-id","expected-hash","operation-id",...(action==="evolution-relation-review"?["decision","note"]:["review-hash"])];
-    const names=tokens.filter(token=>token.kind==="option").map(token=>token.name);
-    if(positionals.length!==1||new Set(names).size!==names.length||names.some(name=>![...required,"profile"].includes(name)||typeof values[name as keyof typeof values]!=="string"||!String(values[name as keyof typeof values]).trim())||required.some(name=>!names.includes(name as typeof names[number])))throw new Error("关系意图需要完整、不重复的专用参数");
+    exactOptions(positionals, optionNames, values, required, [...required, "profile"], "关系意图需要完整、不重复的专用参数");
     const cfg=loadProjectConfig(values.config!,values.profile),service=await import("./evolution-relation");
     const selection={analysisId:values["analysis-id"]!,suggestionId:values.id!,expectedHash:(action==="evolution-relation-save"?values["suggestion-hash"]:values["expected-hash"])!,ownerRef:values["owner-ref"]!,targetRef:values["target-ref"]!,action:values.action as "supersede"|"conflict"|"remove-relation",relation:values.relation as "supersedes"|"conflicts"};
     const result=action==="evolution-relation-preview"?await service.previewEvolutionRelation(cfg,selection):action==="evolution-relation-save"?await service.saveEvolutionRelation(cfg,selection,values["expected-hash"]!):action==="evolution-relation-inspect"?await service.inspectEvolutionRelation(cfg,values["intent-id"]!):action==="evolution-relation-status"?await service.statusEvolutionRelation(cfg,values["operation-id"]!):action==="evolution-relation-review"?await service.reviewEvolutionRelation(cfg,{intentId:values["intent-id"]!,expectedHash:values["expected-hash"]!,decision:values.decision as "accept"|"reject",note:values.note!,operationId:values["operation-id"]!}):await service.convertEvolutionRelation(cfg,{intentId:values["intent-id"]!,expectedHash:values["expected-hash"]!,reviewHash:values["review-hash"]!,operationId:values["operation-id"]!});

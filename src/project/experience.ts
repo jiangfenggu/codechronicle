@@ -12,7 +12,7 @@ import { domainFingerprint } from "./domain-store";
 import { selectEvents, loadEvents, projectIdentity } from "./events";
 import { bindExperience, experienceId, experienceIsCurrent, experienceValidation, latestExperiences, loadExperiences, parseExperienceDraft, saveExperiences, type ExperienceRevision } from "./experience-store";
 import { ragContext } from "./rag";
-import { jsonObject, modelInstructions, parseReads } from "./model";
+import { jsonObject, modelInstructions, noteDroppedReads, READ_PLAN_RULES, requestReadPlan, validatedModelOutput } from "./model";
 import { taskFingerprint } from "./policies";
 import { publishKnowledge } from "./knowledge";
 import type { Model, ProjectConfig, ProjectIndex, ScenarioTaskDeclaration } from "./types";
@@ -51,16 +51,20 @@ export async function extractExperiences(index: ProjectIndex, cfg: ProjectConfig
       const options = { task: "experience-extract" as const, externalSession: external, scenarioSession: scenario };
       const first = await ragContext(index, `${scope} ${topic}`, bounded, [], options);
       const instructions = `${modelInstructions(cfg)}\n任务：从真实工程事件归纳工程经验候选。仓库仅限${scope}。主题：${topic}\n${selected.text}\n`;
-      const plan = jsonObject(await model(instructions + '选择补读源码，返回 {"readFiles":[]}。\n' + first.text));
-      const context = await ragContext(index, `${scope} ${topic}`, bounded, parseReads(plan.readFiles, index, cfg.maxReadFiles), options);
+      const plan = await requestReadPlan(model, cfg, index, instructions + `选择补读源码，返回 {"readFiles":[],"keywords":[]}。${READ_PLAN_RULES}\n` + first.text);
+      const context = await ragContext(index, `${scope} ${topic}`, bounded, plan.reads, { ...options, searchTerms: plan.keywords });
+      noteDroppedReads(context.trace, plan.dropped);
       atomicWrite(path.join(directory, "retrieval.json"), JSON.stringify({ events: selected.events, traces: [first.trace, context.trace] }, null, 2));
-      const answer = jsonObject(await model(instructions + '返回 {"entries":[{"title":"具体经验","problem":"问题","conditions":["适用条件含服务/版本约束"],"solution":"方法",' +
+      const drafts = await validatedModelOutput(model, cfg, instructions + '返回 {"entries":[{"title":"具体经验","problem":"问题","conditions":["适用条件含服务/版本约束"],"solution":"方法",' +
         '"contraindications":["不适用条件或反例"],"repositories":["仓库ID"],"sourceEvents":["E:..."],"evidence":["F:..."]}]}。最多10条。' +
-        '只引用本次提供的事件和已读F/C证据；失败只能作为避坑经验，不得自称测试成功、人工采纳或已经合并；不接受或覆盖现有知识。\n' + context.text));
-      if (!Array.isArray(answer.entries) || answer.entries.length > 10) throw new Error("经验entries必须为最多10条数组");
-      const drafts = answer.entries.map((raw: unknown) => { assertModelMemoryDraft(raw); return parseExperienceDraft(raw); });
-      for (const draft of drafts) if (draft.repositories.some((r) => r !== scope) || draft.sourceEvents.some((id) => !selected.events.some((e) => e.id === id)) ||
-        draft.evidence.some((ref) => !context.evidence.has(ref))) throw new Error("经验引用了未读取或越界的证据/事件");
+        '只引用本次提供的事件和已读F/C证据；失败只能作为避坑经验，不得自称测试成功、人工采纳或已经合并；不接受或覆盖现有知识。\n' + context.text, (raw) => {
+        const answer = jsonObject(raw);
+        if (!Array.isArray(answer.entries) || answer.entries.length > 10) throw new Error("经验entries必须为最多10条数组");
+        const parsed = answer.entries.map((entry: unknown) => { assertModelMemoryDraft(entry); return parseExperienceDraft(entry); });
+        for (const draft of parsed) if (draft.repositories.some((r) => r !== scope) || draft.sourceEvents.some((id) => !selected.events.some((e) => e.id === id)) ||
+          draft.evidence.some((ref) => !context.evidence.has(ref))) throw new Error("经验引用了未读取或越界的证据/事件");
+        return parsed;
+      });
       await external?.verify();
       await assertIndexedBaseline(index, cfg);
       if (domain !== domainFingerprint(cfg) || curated !== curatedFingerprint(cfg) || task !== taskFingerprint(cfg)) throw new Error("知识或配置在提取期间变化，请重试");
